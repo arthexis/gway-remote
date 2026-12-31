@@ -79,7 +79,13 @@ class ProviderReconcileTests(unittest.TestCase):
                   and "when" not in task]
         self.assertEqual(len(writes), 1)
         self.assertEqual(writes[0]["dest"], "/etc/gway-mcp-providers/arthexis.json")
-        data = json.loads(writes[0]["content"])
+        from jinja2 import Environment, StrictUndefined
+        env = Environment(undefined=StrictUndefined)
+        env.filters["to_json"] = json.dumps
+        template = env.from_string(writes[0]["content"])
+        for body in (TASKS, RECOVERY, SCRIPT, (ROOT / "deploy/abb/arthexis.yml").read_text()):
+            self.assertNotIn("mcp_installed_providers", body)
+        data = dict(installed.ARTHEXIS_MANIFEST)
         self.assertEqual(data, installed.ARTHEXIS_MANIFEST)
         self.assertEqual(set(data), {"source_id", "executable", "argv"})
         self.assertNotIn("ls-remote", RECOVERY)
@@ -88,7 +94,7 @@ class ProviderReconcileTests(unittest.TestCase):
             manifests = root / "manifests"
             manifests.mkdir()
             manifest = manifests / "arthexis.json"
-            manifest.write_text(writes[0]["content"])
+            manifest.write_text(json.dumps(data))
             raw = manifest.read_bytes()
             link = root / "current"
             real = Path.lstat
@@ -107,6 +113,31 @@ class ProviderReconcileTests(unittest.TestCase):
                     bridge.parent.mkdir(parents=True)
                     bridge.write_bytes(b"never executed")
                     bridge.chmod(0o755)
+                    legacy = json.loads(template.render(source=str(source), arthexis_revision=revision))
+                    self.assertEqual(legacy, dict(source_id="arthexis", revision=revision,
+                                                  executable=str(bridge), argv=[str(bridge)]))
+                    manifest.write_text(json.dumps(legacy))
+                    pinned, = installed.discover_installed_providers(manifests)
+                    self.assertEqual(pinned.revision, revision)
+                    self.assertEqual(pinned.argv, (str(bridge),))
+                    for label in ("PYREADBACK", "PYMANIFEST"):
+                        code = SCRIPT.split("<<'" + label + "'\n")[1].split("\n" + label)[0]
+                        code = code.replace("/opt/arthexis/", str(root) + "/").replace(
+                            "/etc/gway-mcp-providers/arthexis.json", str(manifest))
+                        with patch.object(sys, "argv", ["-", revision]):
+                            exec(code, {})
+                            manifest.write_bytes(raw)
+                            with self.assertRaises(RuntimeError):
+                                exec(code, {})
+                            manifest.write_text(json.dumps(legacy))
+                    for invalid in (dict(data, revision=revision), dict(legacy, revision="c"*40),
+                                    dict(legacy, revision=True), dict(legacy, deployment=None),
+                                    dict(legacy, argv=[str(bridge), "--admin"]),
+                                    dict(legacy, argv=data["argv"])):
+                        manifest.write_text(json.dumps(invalid))
+                        with self.assertRaisesRegex(ValueError, "invalid legacy Arthexis"):
+                            installed.discover_installed_providers(manifests)
+                    manifest.write_bytes(raw)
                     (source.parent / ".complete").write_text(revision + "\n")
                     link.unlink(missing_ok=True)
                     link.symlink_to(source)

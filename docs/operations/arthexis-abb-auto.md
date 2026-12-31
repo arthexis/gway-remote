@@ -122,8 +122,16 @@ not reinstalled or restarted. No release staging, migration, backup,
 application restart, broker accept or receipt rewrite is needed.
 OCPP and Arthexis process identity must remain unchanged.
 
-Install the compatible Remote reader before publishing the stable manifest.
-The play checks reader compatibility before changing the application.
+Merge the manual workflow first, then remove the Arthexis main push jobs.
+Neither change requires a Remote runtime upgrade. Both deployment and
+metadata-only reconciliation still write and verify the original four fields.
+The executable must be /opt/arthexis/releases/<revision>/source/scripts/drive-provider-bridge.py
+with exactly that path as the sole argv entry and the matching lowercase
+40-character revision. A current path with a revision is invalid.
+
+In a later authorized Remote rollout, install and verify the dual reader.
+Only then switch publication and both readbacks together in a separate change
+to the three-field form without revision. Do not probe or fall back at runtime.
 Only arthexis.json accepts the exact source_id arthexis, executable
 /opt/arthexis/current/scripts/drive-provider-bridge.py and its singleton argv.
 Discovery checks the root-owned pointer, completion marker and release tree

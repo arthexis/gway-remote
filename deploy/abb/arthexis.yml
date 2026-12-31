@@ -20,22 +20,6 @@
           - ansible_architecture == 'x86_64'
           - ansible_distribution == 'Ubuntu'
           - ansible_distribution_version is version('24.04', '>=')
-    - name: Verify stable provider reader compatibility before changing the application
-      ansible.builtin.command:
-        argv:
-          - /usr/sbin/runuser
-          - -u
-          - ubuntu
-          - --
-          - /usr/bin/python3
-          - -I
-          - -B
-          - -c
-          - |
-            import pathlib, sys
-            sys.path.insert(0, str(pathlib.Path("/opt/gway-remote/gway_remote").resolve(strict=True).parent))
-            from gway_remote.mcp_installed_providers import ARTHEXIS_MANIFEST, _active_arthexis
-      changed_when: false
     - name: Verify separately provisioned private runtime secret without exposing it
       ansible.builtin.command:
         argv:

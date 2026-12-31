@@ -124,13 +124,13 @@ PROVIDER
     [[ "$(readlink -f /opt/arthexis/current)" == "$active" ]] || exit 5
     python3 -I -B - "$target" <<'PYREADBACK'
 import json, pathlib, stat, sys
-sys.path.insert(0, str(pathlib.Path("/opt/gway-remote/gway_remote").resolve(strict=True).parent))
-from gway_remote.mcp_installed_providers import ARTHEXIS_MANIFEST, _active_arthexis
+target = sys.argv[1]
+bridge = "/opt/arthexis/releases/" + target + "/source/scripts/drive-provider-bridge.py"
+expected = {"source_id": "arthexis", "revision": target, "executable": bridge, "argv": [bridge]}
 manifest = pathlib.Path("/etc/gway-mcp-providers/arthexis.json")
 info = manifest.lstat()
 if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
-        or json.loads(manifest.read_bytes()) != ARTHEXIS_MANIFEST
-        or _active_arthexis()["revision"] != sys.argv[1]):
+        or json.loads(manifest.read_bytes()) != expected):
     raise RuntimeError("provider manifest readback failed")
 PYREADBACK
     echo "ARTHEXIS_PROVIDER_RECONCILED $target"
@@ -147,10 +147,8 @@ if pathlib.Path(bridge).is_file():
     s = manifest.lstat()
     if not stat.S_ISREG(s.st_mode) or s.st_uid != 0 or s.st_mode & 0o022:
         raise RuntimeError("untrusted Arthexis provider manifest")
-    sys.path.insert(0, str(pathlib.Path("/opt/gway-remote/gway_remote").resolve(strict=True).parent))
-    from gway_remote.mcp_installed_providers import ARTHEXIS_MANIFEST, _active_arthexis
     legacy = {"source_id": "arthexis", "revision": target, "executable": bridge, "argv": [bridge]}
-    if json.loads(manifest.read_text()) not in (ARTHEXIS_MANIFEST, legacy) or _active_arthexis()["revision"] != target:
+    if json.loads(manifest.read_text()) != legacy:
         raise RuntimeError("active provider manifest stale; owner reconciliation required")
 elif manifest.exists() or manifest.is_symlink():
     raise RuntimeError("unexpected provider manifest; owner reconciliation required")

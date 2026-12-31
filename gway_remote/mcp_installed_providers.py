@@ -83,6 +83,15 @@ def discover_installed_providers(directory=INSTALL_DIR):
             if os.path.lexists(ARTHEXIS_ROOT / ".activation-pending"):
                 continue
             data = _active_arthexis()
+        elif path.name == "arthexis.json":
+            # Never let a mutable current path masquerade as a pinned release.
+            if (type(data) is not dict or set(data) != MANIFEST_FIELDS_V1
+                    or type(data["revision"]) is not str
+                    or not re.fullmatch(r"[0-9a-f]{40}", data["revision"])):
+                raise ValueError("invalid legacy Arthexis manifest")
+            bridge = str(ARTHEXIS_ROOT / "releases" / data["revision"] / "source/scripts/drive-provider-bridge.py")
+            if data["executable"] != bridge or data["argv"] != [bridge]:
+                raise ValueError("invalid legacy Arthexis binding")
         if type(data) is not dict or set(data) not in (MANIFEST_FIELDS_V1, MANIFEST_FIELDS_V2):
             raise ValueError("invalid provider manifest")
         if path.stem != data["source_id"]:

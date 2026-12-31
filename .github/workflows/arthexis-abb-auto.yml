@@ -17,7 +17,7 @@ on:
         type: string
         default: ''
       reconcile_active_provider:
-        description: Refresh only the stable provider manifest for the healthy active application
+        description: Refresh only the provider manifest for the healthy active application
         required: false
         type: boolean
         default: false
