@@ -7,6 +7,7 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
+import tempfile
 from unittest.mock import patch
 
 
@@ -45,7 +46,8 @@ def supervise(test, invoke, runner, revision):
     with parent, child:
         parent.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
         parent.settimeout(40)
-        cmd = ["systemd-run", "--wait", "--pipe", "--collect", "--unit=" + unit,
+        scope = ["--user"] if os.getuid() else []
+        cmd = ["systemd-run", *scope, "--wait", "--pipe", "--collect", "--unit=" + unit,
                "-p", "DefaultDependencies=no", "-p", "KillMode=control-group",
                "-p", "RuntimeMaxSec=100", "/usr/bin/python3", "-IB", str(Path(__file__).resolve()),
                str(test.base), test.rid, revision]
@@ -54,7 +56,7 @@ def supervise(test, invoke, runner, revision):
             try:
                 import select
                 test.assertTrue(select.select([parent], [], [], 40)[0])
-                pid = int(subprocess.check_output(["systemctl", "show", unit, "-p", "MainPID", "--value"]))
+                pid = int(subprocess.check_output(["systemctl", *scope, "show", unit, "-p", "MainPID", "--value"]))
                 with test.api.borrow(parent, pid=pid, uid=os.getuid(), request_id=test.rid, role="deploy") as fd:
                     pending = b._read_pending(test.base / "state", "arthexis")
                     binding = pending["binding"]
@@ -69,7 +71,8 @@ def supervise(test, invoke, runner, revision):
 
 
 def crash(base, pin):
-    Path("/run/abb-restart.json").write_text(json.dumps([str(base), vars(pin)]))
+    with Path(sys.argv[2]).open("x") as stream:
+        json.dump([str(base), vars(pin)], stream)
     os.kill(os.getpid(), signal.SIGKILL)
 
 
@@ -77,7 +80,7 @@ def restarted():
     from deploy.abb import arthexis_activation as api
     from contextlib import ExitStack
 
-    raw, fields = json.loads(Path("/run/abb-restart.json").read_text())
+    raw, fields = json.loads(Path(sys.argv[2]).read_text())
     base = Path(raw)
     pin = api.content.Binding(**fields)
     with ExitStack() as stack:
@@ -93,11 +96,11 @@ def restarted():
             with path.open() as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         evidence = api.content.Evidence(directory(base / "app/releases"), directory(base / "state"),
-                                        directory(base / "locks"), directory(private / "content"), 0, pin)
+                                        directory(base / "locks"), directory(private / "content"), os.getuid(), pin, os.getuid())
         if evidence.observe() != "unknown":
             raise RuntimeError("recovered without live witness")
         try:
-            stack.enter_context(api.provision(directory(base / "private"), pin))
+            stack.enter_context(api.provision(directory(base / "private"), pin, uid=os.getuid()))
         except FileExistsError:
             print("VM RESTART QUARANTINED", flush=True)
         else:
@@ -110,7 +113,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     if len(sys.argv) == 4:
         worker(Path(sys.argv[1]), sys.argv[2], sys.argv[3])
-    elif sys.argv[1:] == ["restart"]:
+    elif sys.argv[1:2] == ["restart"]:
         restarted()
     else:
         from tests.deployment.test_arthexis_activation import ActivationTests
@@ -118,11 +121,13 @@ if __name__ == "__main__":
         ActivationTests("test_retained_descriptions_must_be_held_and_ordered").debug()
         case = ActivationTests("test_activation")
         case.vm_worker = supervise
-        if sys.argv[1:] == ["crash"]:
+        if sys.argv[1:2] == ["crash"]:
             case.after_confirm = crash
         case.debug()
         script = [sys.executable, "-IB", str(Path(__file__).resolve())]
-        if subprocess.run([*script, "crash"], timeout=90).returncode != -signal.SIGKILL:
-            raise RuntimeError("supervisor interruption missing")
-        subprocess.run([*script, "restart"], check=True, timeout=30)
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = str(Path(tmp) / "restart.json")
+            if subprocess.run([*script, "crash", marker], timeout=90).returncode != -signal.SIGKILL:
+                raise RuntimeError("supervisor interruption missing")
+            subprocess.run([*script, "restart", marker], check=True, timeout=30)
         print("VM BARRIER PASS", flush=True)
