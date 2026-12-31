@@ -1,0 +1,270 @@
+"""Real Linux descriptors, locks and disposable files. Never touch node paths."""
+from contextlib import ExitStack, nullcontext, redirect_stdout
+import io
+from dataclasses import replace
+import base64
+from datetime import datetime, timedelta, timezone
+import fcntl
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+REV, RID = "a" * 40, "b" * 32
+
+
+def stamp():
+    return datetime.now(timezone.utc).isoformat()
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "Linux descriptor contract")
+class InstalledContentTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location(
+            "content", ROOT / "deploy/abb/arthexis_content.py")
+        cls.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.module)
+
+    def put(self, path, data, mode=0o600):
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path.write_bytes(data if isinstance(data, bytes) else json.dumps(data).encode())
+        path.chmod(mode)
+
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.releases, self.state, self.locks, self.store = [
+            self.root / k for k in ("releases", "state", "locks", "seals")]
+        descriptors = []
+        for path in (self.releases, self.state, self.locks, self.store):
+            path.mkdir(mode=0o700)
+            fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY | os.O_NOATIME)
+            stack.callback(os.close, fd)
+            descriptors.append(fd)
+        self.pin = self.module.Binding("lab", REV, "c" * 40, RID, "d" * 64)
+        self.e = self.module.Evidence(*descriptors, os.getuid(), self.pin, os.getuid())
+        self.lockfiles = [self.locks / "arthexis-main-reconcile.lock",
+                          self.locks / "ocpp-abb-1-deploy.lock",
+                          self.state / ".managed-provider.lock",
+                          self.state / (".request-lock-request-" + RID)]
+        for path in self.lockfiles:
+            self.put(path, b"")
+        self.request = self.state / f"request-{RID}.json"
+        self.status = self.state / "status-arthexis.json"
+        self.pending = self.state / "pending-cleanup-arthexis.json"
+        self.release = self.releases / REV
+        self.bridge = self.release / "source/scripts/drive-provider-bridge.py"
+        self.dependency = self.release / "source/.venv/lib/python3.12/site-packages/fixture.py"
+        early = (datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat()
+        self.running = dict(request_id=RID, application="arthexis", revision=REV,
+                            declaration_sha256=self.pin.declaration_sha256, state="running",
+                            phase="preflight", started_at=early, worker_at=early)
+        self.activation = (datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat()
+        self.put(self.request, self.running)
+        self.put(self.pending, dict(self.running, phase="activating", activation_at=self.activation))
+
+    def install_files(self):
+        self.put(self.bridge, b"bridge", 0o755)
+        self.put(self.dependency, b"dependency")
+        self.put(self.release / "source/.venv/bin/python", b"interpreter fixture", 0o755)
+        self.put(self.release / ".complete", (REV + "\n").encode())
+
+    def finish(self, **overrides):
+        final = dict(self.running, state="succeeded", phase="terminal", installed_revision=REV,
+                     activation_at=self.activation, verification_at=stamp(), observed_at=stamp(),
+                     outcome_at=stamp(), finished_at=stamp(), health=True,
+                     exit_code=0, cleanup_verified=True, mutated=True)
+        final.update(overrides)
+        self.put(self.request, final)
+        self.put(self.status, final)
+        self.pending.unlink()
+
+    def capture(self):
+        self.e.begin_new()
+        self.install_files()
+        self.e.capture_new()
+
+    def seal(self):
+        self.capture()
+        self.finish()
+        self.e.finalize()
+
+    def test_success_and_strict_read_only(self):
+        self.seal()
+        files = list(self.root.rglob("*"))
+
+        def snapshot():
+            return [(s.st_ino, s.st_ctime_ns, s.st_mtime_ns, s.st_atime_ns, s.st_size)
+                    for s in map(Path.lstat, files)]
+
+        original = snapshot()
+        real = os.open
+
+        def readonly(path, flags, *args, **kwargs):
+            self.assertFalse(flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC))
+            return real(path, flags, *args, **kwargs)
+
+        with patch.object(os, "open", readonly):
+            self.assertEqual(self.e.observe(), "match")
+        self.assertEqual(snapshot(), original)
+
+    def test_corruption_with_intact_marker_and_success(self):
+        self.seal()
+        for path in (self.bridge, self.dependency):
+            original = path.read_bytes()
+            path.write_bytes(b"x" * len(original))
+            self.assertEqual(self.e.observe(), "mismatch")
+            path.write_bytes(original)
+            self.assertEqual(self.e.observe(), "match")
+        self.bridge.chmod(0o700)
+        self.assertEqual(self.e.observe(), "mismatch")
+
+    def test_no_retroactive_or_partial_evidence(self):
+        self.install_files()
+        with self.assertRaises(ValueError):
+            self.e.begin_new()
+        self.finish()
+        with self.assertRaises(ValueError):
+            self.e.capture_new()
+        self.assertEqual(self.e.observe(), "unknown")
+        self.assertFalse(list(self.store.iterdir()))
+
+    def test_interrupted_publication_blocks_replay(self):
+        self.capture()
+        self.finish()
+        self.assertEqual(self.e.observe(), "unknown")
+        with patch.object(os, "link", side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                self.e.finalize()
+        self.assertEqual(self.e.observe(), "unknown")
+        with self.assertRaises(ValueError):
+            self.e.finalize()
+
+    def test_refuse_unverified_cleanup_or_wrong_receipt(self):
+        self.capture()
+        self.finish(cleanup_verified=False)
+        with self.assertRaises(ValueError):
+            self.e.finalize()
+        self.assertEqual(self.e.observe(), "unknown")
+
+    def test_contention_and_missing_lock_do_not_create_files(self):
+        self.seal()
+        for path in self.lockfiles + [self.state]:
+            fd = os.open(path, os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertEqual(self.e.observe(), "unknown")
+            finally:
+                os.close(fd)
+        self.lockfiles[0].unlink()
+        self.assertEqual(self.e.observe(), "unknown")
+        self.assertFalse(self.lockfiles[0].exists())
+
+    def test_pending_and_changed_receipts(self):
+        self.seal()
+        self.put(self.pending, b"{}")
+        self.assertEqual(self.e.observe(), "unknown")
+        self.assertTrue(self.pending.exists())
+        self.pending.unlink()
+        self.put(self.request, self.request.read_bytes() + b" ")
+        self.put(self.status, self.request.read_bytes())
+        self.assertEqual(self.e.observe(), "unknown")
+
+    def test_reject_unsafe_tree(self):
+        self.seal()
+        extra = self.bridge.parent / "extra"
+        extra.symlink_to(self.dependency)
+        self.assertEqual(self.e.observe(), "unknown")
+        extra.unlink()
+        os.link(self.dependency, extra)
+        self.assertEqual(self.e.observe(), "unknown")
+        extra.unlink()
+        os.mkfifo(extra)
+        self.assertEqual(self.e.observe(), "unknown")
+
+    def test_concurrent_claim_invalidates_snapshot(self):
+        self.seal()
+        measure = self.module.measure
+
+        def race(*args):
+            result = measure(*args)
+            self.put(self.state / ("request-" + "e" * 32 + ".json"), b"{}")
+            return result
+
+        with patch.object(self.module, "measure", race):
+            self.assertEqual(self.e.observe(), "unknown")
+
+    def test_historical_archive_never_supplies_a_new_seal(self):
+        self.seal()
+        rid = "1" * 32
+        row = dict(json.loads(self.request.read_bytes()), request_id=rid, revision="2" * 40,
+                   installed_revision="2" * 40)
+        raw = json.dumps(row).encode()
+        digest = self.module.sha(raw)
+        archive = self.state / f"archive-{rid}.json"
+        self.put(archive, dict(digest=digest, original=base64.b64encode(raw).decode()))
+        self.assertEqual(self.e.observe(), "unknown")
+        fields = ("application", "request_id", "revision", "declaration_sha256",
+                  "state", "phase", "cleanup_verified", "exit_code", "finished_at")
+        stub = dict({k: row[k] for k in fields}, archive_sha256=digest)
+        self.put(self.state / f"request-{rid}.json", stub)
+        self.assertEqual(self.e.observe(), "match")
+        self.put(archive, dict(digest=digest, original=base64.b64encode(raw + b" ").decode()))
+        self.assertEqual(self.e.observe(), "unknown")
+
+    def test_reject_substitution_or_duplicate_success(self):
+        self.seal()
+        for key, value in (("node", "another"), ("recipe_revision", "f" * 40),
+                           ("declaration_sha256", "0" * 64)):
+            other = replace(self.e, pin=replace(self.pin, **{key: value}))
+            self.assertEqual(other.observe(), "unknown")
+        other = "4" * 32
+        self.put(self.state / f"request-{other}.json",
+                 dict(json.loads(self.request.read_bytes()), request_id=other))
+        self.assertEqual(self.e.observe(), "unknown")
+
+    def test_marker_and_malformed_receipts(self):
+        self.seal()
+        self.put(self.release / ".complete", b"another\n")
+        self.assertEqual(self.e.observe(), "unknown")
+        self.put(self.release / ".complete", (REV + "\n").encode())
+        raw = self.request.read_bytes()
+        self.put(self.request, b'{"state":"succeeded",' + raw[1:])
+        self.put(self.status, self.request.read_bytes())
+        self.assertEqual(self.e.observe(), "unknown")
+
+    def test_observe_entry_point(self):
+        self.seal()
+        argv = ["observe", "--revision", REV, "--recipe-revision", self.pin.recipe_revision,
+                "--request-id", RID, "--declaration-sha256", self.pin.declaration_sha256]
+        for expected, code in (("match", 0), ("mismatch", 1), ("unknown", 3)):
+            if code == 1:
+                self.dependency.write_bytes(b"changed")
+            if code == 3:
+                self.pending.touch()
+            output = io.StringIO()
+            with patch.object(self.module, "installed", return_value=nullcontext(self.e)) as local, \
+                    redirect_stdout(output):
+                self.assertEqual(self.module.main(argv), code)
+            local.assert_called_once_with(replace(self.pin, node="ocpp-abb-1"))
+            self.assertEqual(json.loads(output.getvalue()), {
+                "schema": "arthexis-installed-content/v1", "result": expected})
+
+    def test_change_between_measurements(self):
+        self.seal()
+        measure = self.module.measure
+
+        def race(*args):
+            initial = measure(*args)
+            self.bridge.write_bytes(b"other")
+            return initial
+
+        with patch.object(self.module, "measure", race):
+            self.assertEqual(self.e.observe(), "unknown")
