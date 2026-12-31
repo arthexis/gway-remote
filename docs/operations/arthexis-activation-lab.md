@@ -79,11 +79,20 @@ The checks cover a point observation only.
 ## Cutover gate
 
 The actual shell holds reconcile FD 8 across the worker while the separate
-runner holds deploy FD 9. The disposable adapter tests the shared open
-descriptions in one process. Production still needs a reviewed trusted owner
-or authenticated handoff spanning these lifetimes and broker cleanup.
+runner holds deploy FD 9. The lab launches two independent unprivileged
+owner processes. Each holds a real flock and transmits one open file
+description on its own inherited Unix seqpacket socket. The supervisor
+checks kernel SCM_CREDENTIALS against the live child's PID and UID, the
+request and role label, descriptor count, truncation flags, inode and lock
+ownership. Wrong sender fails. No public socket or listener exists.
+The parent must establish private socketpairs with SO_PASSCRED before
+launch, track live non-reaped children, prevent descriptor forwarding and
+serialize calls. Owners must never explicitly unlock the borrowed open
+description while in use. This protocol assumes cooperative trusted owners.
+Production still needs reviewed wiring across the actual systemd boundary
+and a trusted process whose lifetime spans worker exit and cleanup.
 A direct call inside the current runner would contend with the shell and
-lose the witness on exit. No IPC or new privileges are enabled here.
+lose the witness on exit. No host IPC or new privileges are enabled here.
 
 Before consumer cutover, separately authorize a single supervised **new**
 activation in an isolated ABB-equivalent systemd environment with the real

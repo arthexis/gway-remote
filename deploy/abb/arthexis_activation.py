@@ -5,6 +5,9 @@ import os
 import secrets
 import stat
 import sqlite3
+import array
+import socket
+import struct
 
 from . import arthexis_content as content
 from .arthexis_supervisor import Supervisor
@@ -88,6 +91,34 @@ def provision(anchor, pin, *, uid=0, ancestors=()):
         validate()
 
 
+@contextmanager
+def borrow(channel, *, pid, uid, request_id, role):
+    """Receive one lock from a pinned live child on a private, preconfigured socketpair."""
+    require(type(pid) is int and pid > 0 and role in ("reconcile", "deploy"))
+    require(channel.family == socket.AF_UNIX and channel.type == socket.SOCK_SEQPACKET
+            and channel.getsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED) == 1
+            and channel.gettimeout() is not None)
+    label = f"arthexis/v1/{request_id}/{role}".encode("ascii")
+    space = socket.CMSG_SPACE(struct.calcsize("3i")) + socket.CMSG_SPACE(struct.calcsize("i"))
+    data, controls, flags, _ = channel.recvmsg(len(label) + 1, space, socket.MSG_CMSG_CLOEXEC)
+    with ExitStack() as stack:
+        descriptors = []
+        credentials = []
+        for level, kind, value in controls:
+            if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+                fds = array.array("i")
+                fds.frombytes(value)
+                for fd in fds:
+                    stack.callback(os.close, fd)
+                    descriptors.append(fd)
+            elif level == socket.SOL_SOCKET and kind == socket.SCM_CREDENTIALS:
+                credentials.append(value)
+        require(not flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) and data == label
+                and len(controls) == 2 and len(descriptors) == len(credentials) == 1
+                and struct.unpack("3i", credentials[0])[:2] == (pid, uid))
+        yield descriptors[0]
+
+
 class Activation:
     """The same trusted owner must span the worker and post-cleanup phases."""
 
@@ -133,6 +164,18 @@ class Activation:
         with ExitStack() as stack:
             names = ("arthexis-main-reconcile.lock", "ocpp-abb-1-deploy.lock")
             require(owner_fds is None or len(owner_fds) == len(names))
+            borrowed = []
+
+            def verify():
+                for probe, held in borrowed:
+                    require(os.path.samestat(os.fstat(probe), os.fstat(held)))
+                    try:
+                        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    else:
+                        raise ValueError("owner lock was not held")
+
             for index, name in enumerate(names):
                 fd = stack.enter_context(content.opened(self._e.locks, name,
                                                         self._e.operator_uid, private=True))
@@ -141,17 +184,14 @@ class Activation:
                 else:
                     held = os.dup(owner_fds[index])
                     stack.callback(os.close, held)
-                    require(os.path.samestat(os.fstat(fd), os.fstat(held)))
-                    try:
-                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    except BlockingIOError:
-                        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    else:
-                        raise ValueError("owner lock was not held")
+                    borrowed.append((fd, held))
+            verify()
             self._supervisor.begin_new()
             yield
+            verify()
             self._pointer = self._active()
             self._supervisor.capture_new()
+            verify()
             require(self._active() == self._pointer)
         self._phase = "captured"
 

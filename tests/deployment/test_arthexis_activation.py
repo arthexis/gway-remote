@@ -1,6 +1,6 @@
 """Disposable offline activation. Full pinned build requires an explicit lab invocation."""
 from contextlib import contextmanager, ExitStack, closing
-import fcntl
+import socket
 import hashlib
 import importlib.util
 import os
@@ -19,6 +19,37 @@ ROOT = Path(__file__).resolve().parents[2]
 REV = "84a8e1411e70e11ba8d5ca2e96d97cad53739832"
 RECIPE = "95256a047f57a8d1182a794cec456b67816b19c6"
 INPUT = None
+
+
+LOCK_CHILD = """
+import fcntl, socket, sys
+with socket.socket(fileno=int(sys.argv[1])) as channel, open(sys.argv[2], "ab") as file:
+    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    socket.send_fds(channel, [sys.argv[3].encode()], [file.fileno()])
+    channel.settimeout(300)
+    channel.recv(1)
+"""
+
+
+@contextmanager
+def owner(api, path, request_id, role, *, wrong_pid=False):
+    parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    with parent, child:
+        parent.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
+        parent.settimeout(10)
+        label = f"arthexis/v1/{request_id}/{role}"
+        with subprocess.Popen([sys.executable, "-I", "-B", "-c", LOCK_CHILD,
+                               str(child.fileno()), path, label], pass_fds=(child.fileno(),),
+                              env={"PATH": "/usr/bin:/bin"}) as proc:
+            child.close()
+            try:
+                with api.borrow(parent, pid=os.getpid() if wrong_pid else proc.pid,
+                                uid=os.getuid(), request_id=request_id, role=role) as fd:
+                    yield fd
+            finally:
+                parent.close()
+            if proc.wait(timeout=10):
+                raise RuntimeError("owner failed")
 
 
 class Jobs:
@@ -140,6 +171,11 @@ class ActivationTests(unittest.TestCase):
             self.fail("followed a link")
         self.assertFalse(list((self.base / "private").iterdir()))
 
+    def test_wrong_sender(self):
+        with self.assertRaises(ValueError), owner(
+                self.api, self.base / "lock", self.rid, "deploy", wrong_pid=True):
+            self.fail("accepted a different process")
+
     def test_activation(self):
         b = self.broker
         root = self.child(self.anchor, "app")
@@ -198,11 +234,10 @@ class ActivationTests(unittest.TestCase):
         def invoke(argv, **options):
             self.assertEqual(argv, [str(runner)])
             with ExitStack() as owners:
-                pair = []
-                for name in ("arthexis-main-reconcile.lock", "ocpp-abb-1-deploy.lock"):
-                    fd = owners.enter_context((self.base / "locks" / name).open("ab")).fileno()
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    pair.append(fd)
+                pair = [owners.enter_context(owner(self.api, self.base / "locks" / name,
+                                                  self.rid, role))
+                        for name, role in (("arthexis-main-reconcile.lock", "reconcile"),
+                                           ("ocpp-abb-1-deploy.lock", "deploy"))]
                 owners.enter_context(session.new_release(owner_fds=pair))
                 source.parent.mkdir()
                 if INPUT:
