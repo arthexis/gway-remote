@@ -18,6 +18,52 @@ hosted admission step before authorizing the consumer cutover. A missing
 revision means stop. Never use a real deployment as a test. Both admission
 and the existing last-minute recheck must agree on the current main SHA.
 
+## Evidence deadline and recovery readiness
+
+Before merging, record the earliest UTC job start across all four required
+workflows, including classification, installation and scanning. Add exactly
+seven days to that start. Both admission checks must finish within the
+window. At the exact deadline the time check still passes. Immediately
+afterward the revision is ineligible. Leave margin for review, queues and
+the second check. A job that starts Monday at 10:00 UTC and merges Sunday
+at 22:00 UTC leaves at most twelve hours, even if it completed much later
+than it started.
+
+Do not rerun a merged PR to renew evidence. The guard reads the current
+run attempt and requires the run update and job completion to be no later
+than the merge. A post-merge rerun can invalidate previously valid evidence
+even when it succeeds. An older green attempt cannot restore admission.
+If evidence expires or changes, stop and request owner review. Do not
+dispatch a deployment to test eligibility or edit timestamps or receipts.
+
+### Cutover blocker for active releases
+
+The hosted gate precedes every mode, including preview, retries and
+`reconcile_active_provider`. The second gate also precedes the provider
+branch on the runner. Even an unchanged, healthy, already installed main
+cannot receive manifest repair through this workflow after expiry. An
+empty revision can skip the deployment job without a failed workflow.
+Confirm the explicit operation receipt before reporting a repair.
+
+Before consumer cutover, agree on a separately reviewed recovery path.
+Proposed scope only, currently unavailable:
+
+- Use a dedicated manual owner-only request with fresh approval bound to
+  the active SHA, immutable release digest, prior successful deployment
+  receipt and a single expiring request ID. Require the current Remote
+  revision, current Arthexis main and installed revision to agree.
+- Under both existing locks, recheck identity, provenance, service health,
+  cleanup and receipt state. Reject races or ambiguous evidence. Limit
+  changes to the existing provider manifest, with verified scope ceiling,
+  rollback and durable outcome. Forbid staging, switching releases,
+  migrations, retries, restarts or arbitrary commands.
+- Treat first installation or upgrade after expiry separately. It needs
+  newly authorized, complete exact-tree verification and an independent
+  admission contract. A provider repair receipt cannot authorize it.
+  Keep the current gate closed until a reviewed alternative exists.
+
+## Deployment execution
+
 Hosted CI admission stays on GitHub. The deployment lane runs directly
 on the `ocpp-abb-1` Linux X64 runner as the existing ABB owner account,
 with no gway-001 or SSH hop. Staging changes only the Arthexis pin, preserving the existing Reports

@@ -73,7 +73,8 @@ class AdmissionCLI(unittest.TestCase):
         self.main_reads = self.check_reads = 0
         self.push = False
         self.race = ""
-        now = datetime.now(timezone.utc).isoformat()
+        self.clock = datetime(2026, 12, 15, 12, tzinfo=timezone.utc)
+        now = self.clock.isoformat()
         repo = dict(id=1352560928, full_name=REPO)
         self.pr = dict(number=7, merged=True, merge_commit_sha=TARGET, merged_by=dict(id=780437),
                        merged_at=now, created_at=now, base=dict(ref="main", sha=BASE, repo=repo),
@@ -143,11 +144,41 @@ class AdmissionCLI(unittest.TestCase):
         return io.BytesIO(json.dumps(result).encode())
 
     def cli(self):
+        class FrozenClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return self.clock.astimezone(tz)
+
         out = io.StringIO()
         with patch.dict("os.environ", {}, clear=True), patch("urllib.request.urlopen", self.respond), \
-                contextlib.redirect_stdout(out):
+                patch("datetime.datetime", FrozenClock), contextlib.redirect_stdout(out):
             runpy.run_path(str(SCRIPT), run_name="__main__")
         return out.getvalue().strip()
+
+    def test_seven_days_from_earliest_job_even_after_delayed_merge(self):
+        # Quality started almost a week before everything else, including merge.
+        early = self.clock - timedelta(days=7) + timedelta(minutes=5)
+        self.pr["created_at"] = (early - timedelta(minutes=10)).isoformat()
+        self.runs[0]["created_at"] = (early - timedelta(minutes=2)).isoformat()
+        for row in (self.jobs[0], self.checks[0]):
+            row["started_at"] = early.isoformat()
+        self.assertEqual(self.cli(), TARGET)
+        self.clock += timedelta(minutes=5)
+        self.assertEqual(self.cli(), TARGET)
+        self.clock += timedelta(microseconds=1)
+        self.assertEqual(self.cli(), "")
+
+    def test_successful_post_merge_rerun_invalidates_prior_evidence(self):
+        self.assertEqual(self.cli(), TARGET)
+        self.clock += timedelta(minutes=1)
+        later = self.clock.isoformat()
+        self.runs[0].update(run_attempt=2, updated_at=later)
+        self.jobs[0].update(run_attempt=2, started_at=later, completed_at=later)
+        self.checks[0].update(started_at=later, completed_at=later)
+        for step in self.jobs[0]["steps"]:
+            step.update(started_at=later, completed_at=later)
+        self.data["actions/runs/1/attempts/2/jobs"] = dict(total_count=1, jobs=[self.jobs[0]])
+        self.assertEqual(self.cli(), "")
 
     def test_squash_and_merge(self):
         self.assertEqual(self.cli(), TARGET)
@@ -184,7 +215,7 @@ class AdmissionCLI(unittest.TestCase):
                     self.assertEqual(self.cli(), "")
 
     def test_deny(self):
-        old = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat()
+        old = (self.clock - timedelta(days=8)).isoformat()
         for mutate in (
             lambda: self.data[f"commits/{TARGET}/pulls"].clear(),
             lambda: self.data[f"commits/{TARGET}/pulls"].append(dict(number=8)),
