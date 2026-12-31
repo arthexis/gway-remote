@@ -2,69 +2,10 @@
 
 Only the owner can start Reconcile Arthexis main on ABB from GitHub Actions
 on the Remote main branch. The historical filename is retained for existing
-dispatch clients. There is no scheduled reconciliation. A manual request must resolve the current main to one owner-merged,
-same-repository PR with an exact base, tested tree and squash or merge
-parentage. Owner merge is the authorization under the current zero-review
-ruleset. A policy change requires a fresh review of this adapter. Require
-the three effective GitHub Actions contexts plus clean installation,
-classification, Python 3.12 tests and Gitleaks within seven days.
-Only the latest exact PR evidence is eligible. Duplicate, partial, skipped
-or ambiguous evidence prevents admission. Before the scanner emits its
-exact PR marker, all four legacy push workflows must also pass.
-
-Roll out this adapter first, after review and separate authorization.
-Verify the public GitHub read permissions and exact evidence through the
-hosted admission step before authorizing the consumer cutover. A missing
-revision means stop. Never use a real deployment as a test. Both admission
-and the existing last-minute recheck must agree on the current main SHA.
-
-## Evidence deadline and recovery readiness
-
-Before merging, record the earliest UTC job start across all four required
-workflows, including classification, installation and scanning. Add exactly
-seven days to that start. Both admission checks must finish within the
-window. At the exact deadline the time check still passes. Immediately
-afterward the revision is ineligible. Leave margin for review, queues and
-the second check. A job that starts Monday at 10:00 UTC and merges Sunday
-at 22:00 UTC leaves at most twelve hours, even if it completed much later
-than it started.
-
-Do not rerun a merged PR to renew evidence. The guard reads the current
-run attempt and requires the run update and job completion to be no later
-than the merge. A post-merge rerun can invalidate previously valid evidence
-even when it succeeds. An older green attempt cannot restore admission.
-If evidence expires or changes, stop and request owner review. Do not
-dispatch a deployment to test eligibility or edit timestamps or receipts.
-
-### Cutover blocker for active releases
-
-The hosted gate precedes every mode, including preview, retries and
-`reconcile_active_provider`. The second gate also precedes the provider
-branch on the runner. Even an unchanged, healthy, already installed main
-cannot receive manifest repair through this workflow after expiry. An
-empty revision can skip the deployment job without a failed workflow.
-Confirm the explicit operation receipt before reporting a repair.
-
-Before consumer cutover, agree on a separately reviewed recovery path.
-Proposed scope only, currently unavailable:
-
-- Use a dedicated manual owner-only request with fresh approval bound to
-  the active SHA, immutable release digest, prior successful deployment
-  receipt and a single expiring request ID. Require the current Remote
-  revision, current Arthexis main and installed revision to agree.
-- Under both existing locks, recheck identity, provenance, service health,
-  cleanup and receipt state. Reject races or ambiguous evidence. Limit
-  changes to the existing provider manifest, with verified scope ceiling,
-  rollback and durable outcome. Forbid staging, switching releases,
-  migrations, retries, restarts or arbitrary commands.
-- Treat first installation or upgrade after expiry separately. It needs
-  newly authorized, complete exact-tree verification and an independent
-  admission contract. A provider repair receipt cannot authorize it.
-  Keep the current gate closed until a reviewed alternative exists.
-
-## Deployment execution
-
-Hosted CI admission stays on GitHub. The deployment lane runs directly
+dispatch clients. There is no scheduled reconciliation. CI belongs to pull requests. A manual deployment resolves the official
+Arthexis main SHA and checks it again on the runner before staging. A changed
+head fails the request explicitly. No push run, expiring CI evidence, extra
+approval, or automatic retry is required. The deployment lane runs directly
 on the `ocpp-abb-1` Linux X64 runner as the existing ABB owner account,
 with no gway-001 or SSH hop. Staging changes only the Arthexis pin, preserving the existing Reports
 declaration even when its upstream changes. Existing shared locks,
@@ -137,7 +78,7 @@ GWay installer through its ordinary PR process.
 
 The existing owner-only workflow dispatch accepts an optional
 `retry_failed_request` containing the exact 32-hex predecessor receipt ID.
-It must be in the deterministic chain for the admitted current Arthexis
+It must be in the deterministic chain for the requested current Arthexis
 revision, terminal failed with a nonzero exit code and verified cleanup.
 The new ID is derived from the application revision and predecessor; repeated
 dispatches of the same predecessor reconcile the existing child, never
@@ -171,8 +112,8 @@ If activation has succeeded but post-activation discovery failed, retain
 both the deployment receipt and activation backup. After correcting the
 installer contract, the owner may dispatch the existing main-only workflow
 with `reconcile_active_provider=true` and no `retry_failed_request`. This
-requires the exact admitted application main already active, a complete
-root-owned release, correct Git identity, a healthy process and loopback
+is a metadata-only operation. It takes the effective SHA from the unchanged
+active pointer under both owner locks. It requires a complete root-owned release, correct Git identity, a healthy process and loopback
 listener, and drained deployment receipts (verified cleanup for failed
 attempts of that revision). It holds the ordinary ABB reconciliation and
 deployment locks, clones the reviewed GWay main, and runs only the provider
@@ -180,6 +121,21 @@ reconciliation playbook. The already running private socket is verified,
 not reinstalled or restarted. No release staging, migration, backup,
 application restart, broker accept or receipt rewrite is needed.
 OCPP and Arthexis process identity must remain unchanged.
+
+Install the compatible Remote reader before publishing the stable manifest.
+Only arthexis.json accepts the exact source_id arthexis, executable
+/opt/arthexis/current/scripts/drive-provider-bridge.py and its singleton argv.
+Discovery checks the root-owned pointer, completion marker and release tree
+and constructs the same SHA-pinned runtime registration as before. Legacy
+pinned manifests remain readable. Other providers keep their existing format.
+Never roll the reader back while the stable form is installed.
+
+Only the explicit provider operation selects the installed revision. No retry, preview
+or Intercaller combination is valid. Deployments still verify the exact main revision twice. Block pending cleanup without finalizing any receipts. The GitHub
+Actions log already shows the effective application SHA in
+ARTHEXIS_PROVIDER_RECONCILED or ARTHEXIS_MAIN_DEPLOYMENT_ACCEPTED.
+GITHUB_SHA identifies the Remote recipe. Keep existing broker receipts
+for uncertainty handling. There is no additional deployment log.
 
 The installer validates the live catalog schema and the federated receiver enforces the installed provider’s scope ceiling. Individual tool additions and removals do not require a Remote release.
 The provider owns its webhook operation names and contracts. Its release
