@@ -10,48 +10,30 @@ SHA = "a" * 40
 
 
 class ArthexisMainAdmissionTests(unittest.TestCase):
-    def fixture(self, *, override=None, moved=False):
-        count = 0
+    def test_resolves_exact_main_without_ci_queries(self):
+        from unittest.mock import Mock
+        run = Mock()
+        run.return_value.stdout = SHA + "\trefs/heads/main\n"
+        self.assertEqual(admission.admit(run), SHA)
+        run.assert_called_once_with(["git", "ls-remote", "--exit-code",
+                                     "https://github.com/arthexis/arthexis.git", "refs/heads/main"],
+                                    check=True, capture_output=True, text=True, timeout=30)
 
-        def get(path, query=None):
-            nonlocal count
-            if path == "branches/main":
-                count += 1
-                return {"commit": {"sha": "b" * 40 if moved and count > 1 else SHA}}
-            name = path.split("/")[2]
-            assert query["head_sha"] == SHA and query["event"] == "push"
-            row = {"id": 1, "head_sha": SHA, "head_branch": "main", "event": "push",
-                   "path": ".github/workflows/" + name, "status": "completed", "conclusion": "success"}
-            rows = [row]
-            if name == admission.WORKFLOWS[-1] and override is not None:
-                rows = override(row)
-            return {"workflow_runs": rows}
-        return get
-
-    def test_exact_four_successes(self):
-        self.assertEqual(admission.admit(self.fixture()), SHA)
-
-    def test_missing_run(self):
-        self.assertIsNone(admission.admit(self.fixture(override=lambda row: [])))
-
-    def test_reject_wrong_identity_or_incomplete(self):
-        for key, value in (("head_sha", "b" * 40), ("head_branch", "other"),
-                           ("event", "pull_request"), ("path", "other.yml"),
-                           ("status", "in_progress"), ("conclusion", "failure"),
-                           ("conclusion", "skipped")):
-            with self.subTest(key=key, value=value):
-                self.assertIsNone(admission.admit(self.fixture(
-                    override=lambda row: [row, {**row, "id": 2, key: value}])))
-
-    def test_superseded(self):
-        self.assertIsNone(admission.admit(self.fixture(moved=True)))
+    def test_reject_wrong_ref_short_or_ambiguous_sha(self):
+        from unittest.mock import Mock
+        run = Mock()
+        for raw in ("", SHA + "\trefs/tags/main", "abc\trefs/heads/main",
+                    (SHA + "\trefs/heads/main\n") * 2):
+            run.return_value.stdout = raw
+            with self.assertRaises(ValueError):
+                admission.admit(run)
 
     def test_workflow_is_main_only_and_has_no_pr_runner(self):
         workflow = (ROOT / ".github/workflows/arthexis-abb-auto.yml").read_text()
         import yaml
         spec = yaml.load(workflow, Loader=yaml.BaseLoader)
         self.assertEqual(set(spec["on"]), {"workflow_dispatch"})
-        self.assertEqual(spec["permissions"], {"contents": "read", "actions": "read"})
+        self.assertEqual(spec["permissions"], {"contents": "read"})
         self.assertEqual(set(spec["jobs"]), {"admission", "deploy"})
         gate = ("github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' "
                 "&& github.event_name == 'workflow_dispatch' && github.actor == 'arthexis'")
