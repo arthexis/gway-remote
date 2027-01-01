@@ -22,15 +22,37 @@ def manage(source, *args):
                    cwd=source, stdout=subprocess.DEVNULL)
 
 
+def edit(source, *, conflict=False):
+    arguments = dict(command_id="10000000-0000-4000-8000-000000000002",
+                     bitacora="sample", entry="", expected="", review="Cotejo",
+                     copy=dict(title="Otro" if conflict else "Personaje",
+                               summary="Cronología", published=False))
+    calls = [dict(id=1, method="initialize", params={}),
+             dict(method="notifications/initialized"),
+             dict(id=2, method="tools/call", params=dict(
+                 name="arthexis_drive_annual_bitacora_edit", arguments=arguments))]
+    raw = "".join(json.dumps(dict(jsonrpc="2.0", **call)) + "\n" for call in calls)
+    result = subprocess.run(["runuser", "-u", "ubuntu", "--", "env", "-i", "PATH=/usr/bin:/bin",
+                             "GWAY_PROVIDER_PRINCIPAL=" + "a"*24, "GWAY_PROVIDER_SCOPE=execute",
+                             app.registration(source)["executable"]], input=raw,
+                            capture_output=True, text=True, check=True, timeout=20)
+    reply = json.loads(result.stdout.splitlines()[-1])["result"]
+    assert reply["isError"] is conflict, reply
+    if not conflict:
+        assert reply["structuredContent"]["receipt"] == 1
+        return reply["structuredContent"]
+
+
 os.umask(0o077)
 manage(old, "migrate", "--noinput")
 manage(old, "seed_annual")
 manage(old, "seed_bitacoras")
-manage(old, "shell", "-c", "legacy=True\n" + fixture)
+manage(old, "shell", "-c", "legacy=True\n" + fixture.split("second = call(")[0])
 app.atomic_file(app.MANIFEST, json.dumps(app.registration(old)).encode())
 app.run("systemctl", "start", app.SERVICE)
 app.ready(old)
 app.run("systemctl", "enable", "--now", app.DRIVE)
+edit(old)  # Discard the first successful response before fencing.
 point = app.point
 
 
@@ -52,6 +74,8 @@ app.ready(old)
 assert app.enabled(app.DRIVE, "is-active")
 assert json.loads(app.MANIFEST.read_bytes()) == app.registration(old)
 assert app.generation(app.DB) == 2
+original = edit(old)
+edit(old, conflict=True)
 assert not (app.ROOT / ".activation-pending").exists()
 # Preserve the failed attempt. Use separate synthetic custody for the success case.
 app.BACKUPS = app.BACKUPS / "independent"
@@ -61,6 +85,8 @@ assert app.generation(app.DB) == 4
 assert not app.enabled(app.DRIVE, "is-enabled")
 assert not app.enabled(app.DRIVE, "is-active")
 assert app.enabled(app.PUBLIC, "is-active")
+assert edit(target) == original
+edit(target, conflict=True)
 manage(target, "shell", "-c", "legacy=False\n" + fixture)
 app.handoff(rev)
 assert json.loads(app.MANIFEST.read_bytes()) == app.registration(target)
