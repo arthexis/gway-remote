@@ -126,9 +126,31 @@ def _launcher_uid(value):
     return value if type(value) is int and 0 <= value < 2**32 - 1 else None
 
 
+def _repository(value):
+    # GitHub owner/name metadata only: never a URL, path or executable.
+    if (type(value) is str and len(value) <= 140
+            and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_.-]{1,100}", value)
+            and value.split("/", 1)[1] not in (".", "..")):
+        return value.lower()
+    return None
+
+
 def progress(application, revision, receipt, *, code=None, synchronous=False,
-             selected_revision=None):
-    """Project only correlated receipts. Legacy runner success alone is unverified."""
+             selected_revision=None, selected_repository=None):
+    """Project only correlated receipts. No repository selection grants execution."""
+    legacy_repository = _repository(_REPOS.get(_NAMES.get(application, application)))
+    repository = (_repository(selected_repository) if selected_repository is not None
+                  else legacy_repository)
+    repository_source = ("request" if selected_repository is not None and repository else
+                         "legacy" if repository else "unknown")
+    observed_repository = _repository(receipt.get("repository"))
+    repository_conflict = (
+        (selected_repository is not None and not repository)
+        or ("repository" in receipt and
+            (not observed_repository or observed_repository != repository))
+    )
+    repository_match = ("exact" if repository and observed_repository == repository else
+                        "mismatch" if repository_conflict else "unknown")
     state = receipt.get("state")
     phase = receipt.get("phase")
     if phase not in _PHASES:
@@ -189,6 +211,8 @@ def progress(application, revision, receipt, *, code=None, synchronous=False,
                   or not times.get("activation_at") or not times.get("verification_at")
                   or not start <= times["activation_at"] <= times["verification_at"] <= observed)):
             reason = "verification_missing"
+        elif repository_conflict:
+            result, reason = "unknown", "repository_mismatch"
         elif selection_conflict or match == "mismatch":
             result, reason = "failed", "revision_mismatch"
         elif health is False:
@@ -197,7 +221,10 @@ def progress(application, revision, receipt, *, code=None, synchronous=False,
               and raw is None and not reason and not receipt.get("cleanup_pending")
               # When the old field is absent, a selected SHA alone is not a
               # receipt. Require the existing correlated request observation.
-              and (revision is not None or receipt.get("revision") == selected)):
+              and (revision is not None or receipt.get("revision") == selected)
+              # A repository not identified by the historical application
+              # binding needs independent matching identity in the receipt.
+              and (repository == legacy_repository or repository_match == "exact")):
             result, action = "verified", "none"
         else:
             reason = "verification_missing"
@@ -224,7 +251,8 @@ def progress(application, revision, receipt, *, code=None, synchronous=False,
         delta = ((end or datetime.now(timezone.utc)) - start).total_seconds()
         if delta >= 0:
             elapsed = int(delta * 1000)
-    return {"repository": _REPOS.get(_NAMES.get(application, application)),
+    return {"repository": repository, "repository_source": repository_source,
+            "observed_repository": observed_repository, "repository_match": repository_match,
             "authorized_revision": revision, "selected_revision": selected,
             "installed_revision": actual, "installed_revision_precision": precision,
             "revision_match": match, "launcher_uid": _launcher_uid(receipt.get("launcher_uid")),
@@ -266,7 +294,8 @@ def public_receipt(receipt):
     return result
 
 
-def batch_progress(name, sha, started, status, observed=None, *, reason=None, launcher_uid=None):
+def batch_progress(name, sha, started, status, observed=None, *, reason=None, launcher_uid=None,
+                   selected_repository=None):
     """The synchronous appliance workflow uses its own run identity and owner lock."""
     run_id = os.environ.get("GITHUB_RUN_ID", "")
     record = {"started_at": started, "finished_at": stamp(), **(observed or {})}
@@ -286,4 +315,4 @@ def batch_progress(name, sha, started, status, observed=None, *, reason=None, la
         r"[1-9][0-9]{0,9}", attempt) else None, "workflow_run_id": run_id if re.fullmatch(
         r"[1-9][0-9]{0,19}", run_id) else None,
         **progress(name, sha if status != "blocked" else None, record, synchronous=True,
-                   selected_revision=sha)}
+                   selected_revision=sha, selected_repository=selected_repository)}

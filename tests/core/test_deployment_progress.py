@@ -101,6 +101,8 @@ class ProgressTests(unittest.TestCase):
         self.assertTrue(terminal["health"] and terminal["mutated"])
         self.assertGreaterEqual(terminal["elapsed_ms"], 0)
         self.assertEqual(terminal["repository"], "arthexis/ocpp-reports")
+        self.assertEqual(terminal["repository_source"], "legacy")
+        self.assertEqual(terminal["repository_match"], "unknown")
         with patch.object(broker, "_write_receipt") as write, \
                 patch.object(self.ledger, "record_result_state") as update, \
                 patch.object(evidence, "observe") as probe:
@@ -273,6 +275,47 @@ class ProgressTests(unittest.TestCase):
                 self.assertFalse(result["retry_eligible"])
                 if outcome == "verified":
                     self.assertEqual(result["installed_revision"], result["selected_revision"])
+
+    def test_repository_neutral_read_only_evidence(self):
+        now = "2026-01-01T00:00:00Z"
+        repo = "example-org/example-app"
+        row = dict(state="succeeded", started_at=now, activation_at=now,
+                   verification_at=now, observed_at=now, finished_at=now,
+                   revision=SHA, installed_revision=SHA, health=True,
+                   cleanup_verified=True, exit_code=0, repository=repo)
+        report = evidence.progress("unmapped", None, row, selected_revision=SHA,
+                                   selected_repository=repo)
+        self.assertEqual(report["repository"], repo)
+        self.assertEqual(report["repository_source"], "request")
+        self.assertEqual(report["repository_match"], "exact")
+        self.assertEqual(report["outcome"], "verified")
+        for actual in (None, "another/repo", "https://secret.example/other",
+                       "../path"):
+            with self.subTest(actual=actual):
+                wrong = dict(row, repository=actual)
+                result = evidence.progress("unmapped", None, wrong, selected_revision=SHA,
+                                           selected_repository=repo)
+                self.assertNotEqual(result["outcome"], "verified")
+                self.assertFalse(result["retry_eligible"])
+                self.assertNotIn("secret.example", json.dumps(result))
+        for name in ("Example-Org/.github", "example-org/_private"):
+            named = evidence.progress("unmapped", None, dict(row, repository=name),
+                                      selected_revision=SHA, selected_repository=name)
+            self.assertEqual(named["repository"], name.lower())
+            self.assertEqual(named["outcome"], "verified")
+        result = evidence.progress("unmapped", None, {k: v for k, v in row.items()
+                                    if k != "repository"}, selected_revision=SHA,
+                                    selected_repository=repo)
+        self.assertEqual(result["outcome"], "unknown")
+        self.assertEqual(result["repository_match"], "unknown")
+
+    def test_invalid_explicit_repository_never_falls_back_to_legacy(self):
+        result = evidence.batch_progress("ocpp-reports", SHA, evidence.stamp(), "blocked",
+                                         selected_repository="https://secret.example/path")
+        self.assertIsNone(result["repository"])
+        self.assertEqual(result["repository_source"], "unknown")
+        self.assertEqual(result["outcome"], "rejected")
+        self.assertNotIn("secret.example", json.dumps(result))
 
     def test_lcd_prefix_is_not_exact_or_verified(self):
         start = evidence.stamp()

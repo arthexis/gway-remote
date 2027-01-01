@@ -226,7 +226,8 @@ checks. Only an owned, correlated status may report an absent node receipt.
 An inaccessible Watchtower ID is still denied.
 
 The additive progress object accompanies the legacy status/result. It reports
-repository (null for unmapped providers), authorized_revision, selected_revision,
+repository (resolved request owner/name or historical mapping), repository_source,
+observed_repository, repository_match, authorized_revision, selected_revision,
 installed_revision, installed_revision_precision, revision_match, launcher_uid,
 health, phase, outcome, reason, next_action, retry_eligible, mutated, timestamps
 and elapsed_ms. Times are UTC observations on one host. Elapsed time covers
@@ -256,7 +257,13 @@ verification. Terminal verification uses the immutable selected SHA, not a
 later resolution of main. Legacy and selected fields, when both present, and
 any explicit receipt revision must agree. Without the legacy field, a matching
 correlated receipt revision is required; a selected SHA by itself proves
-nothing. This changes evidence interpretation only, not execution admission.
+nothing. The report can represent a canonical repository identity independent of
+application aliases. Existing typed receipts retain their historical mapping; the
+existing appliance workflow passes its resolved owner/name directly. A malformed
+explicit identity or contradictory repository evidence cannot be verified; an
+unmapped repository requires matching independent repository observation to
+verify. Absence of an observed repository is not inferred as a match.
+This changes evidence interpretation only, not execution admission.
 The launcher_uid is the effective local numeric UID at the
 installer invocation boundary, not a claim about subprocess privilege changes.
 Prior receipts without this observation retain null; no account is inferred
