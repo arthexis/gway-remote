@@ -38,6 +38,19 @@ class AbbRecipesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             stage.rendered(template, "arthexis", "main")
 
+    def test_arthexis_has_one_root_owned_source_acquisition(self):
+        template = (ROOT / "deploy/abb/deploy.sh.in").read_text()
+        prefix, branches = template.split('if [[ "$application" == ocpp-reports ]]; then', 1)
+        reports, arthexis = branches.split("\nelse\n", 1)
+        self.assertNotIn("git clone", prefix)
+        self.assertIn("git clone", reports)
+        self.assertNotIn("git clone", arthexis)
+        self.assertIn("arthexis-acquire.sh", arthexis)
+        acquisition = (ROOT / "deploy/abb/arthexis-acquire.sh").read_text()
+        self.assertEqual(acquisition.count("git clone"), 1)
+        self.assertIn('git -C "$source" rev-parse HEAD) == "$1"', acquisition)
+        self.assertIn('git -C "$source" status --porcelain --untracked-files=all', acquisition)
+
     def test_stage_does_not_execute_product_installers(self):
         pins = {"arthexis": SHA, "ocpp_reports": SHA}
         def fake(*args):

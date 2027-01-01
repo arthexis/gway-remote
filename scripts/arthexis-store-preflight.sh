@@ -355,6 +355,84 @@ def active_writer_guards():
     return result
 
 
+def ordinary_activation_evidence(backup_root, revision, active, *, root_uid):
+    """Summarize a single product-owned successful receipt, never its private content."""
+    missing = {"state": "unavailable"}
+
+    def private_directory(path):
+        info = path.lstat()
+        return (stat.S_ISDIR(info.st_mode) and info.st_uid == root_uid
+                and stat.S_IMODE(info.st_mode) == 0o700)
+
+    def read_private(path):
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != root_uid
+                    or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
+                    or info.st_size > 8192 or not os.path.samestat(info, path.lstat())):
+                raise ValueError("unavailable")
+            data = stream.read(8193)
+            if len(data) > 8192 or not os.path.samestat(info, path.lstat()):
+                raise ValueError("unavailable")
+            return data
+
+    def typed_report(path):
+        result = json.loads(read_private(path))
+        if (not isinstance(result, dict)
+                or set(result) != {"state", "changed", "plan_sha256", "database_sha256", "pending"}
+                or type(result["pending"]) is not int or result["pending"] < 0
+                or type(result["changed"]) is not bool
+                or result["state"] not in ("pending", "ready", "migrated")
+                or not all(isinstance(result[key], str) and re.fullmatch(r"[a-f0-9]{64}", result[key])
+                           for key in ("plan_sha256", "database_sha256"))):
+            raise ValueError("unavailable")
+        return result
+
+    try:
+        if (not re.fullmatch(r"[a-f0-9]{40}", revision) or active.parent.name != revision
+                or active.name != "source" or not private_directory(backup_root)):
+            return missing
+        matches = []
+        for path in backup_root.glob(revision + "-*"):
+            if not private_directory(path):
+                return missing
+            if os.path.lexists(path / "activated.json"):
+                matches.append(path)
+        if len(matches) != 1:
+            return missing
+        evidence = matches[0]
+        lines = read_private(evidence / "activated.json").splitlines()
+        if len(lines) != 2:
+            return missing
+        record, custody = (json.loads(line) for line in lines)
+        if (record.get("target") != str(active) or custody.get("evidence") != str(evidence)
+                or custody.get("backup") not in (None, str(evidence / "before.sqlite3"))):
+            return missing
+        controller = record.get("controller")
+        if controller is None:
+            return {"state": "legacy"}
+        if (not isinstance(controller, dict) or set(controller) != {"source", "core"}
+                or controller["source"] not in ("installed", "bundled")
+                or not isinstance(controller["core"], str)
+                or not re.fullmatch(r"[0-9]+[.][0-9]+([.][0-9]+)?", controller["core"])):
+            return missing
+        plan = typed_report(evidence / "migration-plan.json")
+        applied = typed_report(evidence / "migration-applied.json")
+        verified = typed_report(evidence / "migration-verified.json")
+        # This is receipt consistency, not a new app lifecycle operation.
+        # Do not reopen/hash the live DB or expose its digests.
+        if (plan["state"] not in ("pending", "ready") or applied["state"] not in ("migrated", "ready")
+                or verified["state"] != "ready" or applied["pending"] != 0 or verified["pending"] != 0
+                or applied["changed"] != (plan["pending"] > 0)
+                or applied["plan_sha256"] != verified["plan_sha256"]):
+            return missing
+        return {"state": "observed", "controller": controller,
+                "planned_pending": plan["pending"], "remaining": verified["pending"],
+                "migration_changed": applied["changed"], "typed_receipts": True}
+    except (OSError, ValueError, UnicodeError, AttributeError, KeyError, TypeError):
+        return missing
+
+
 root = Path("/opt/arthexis")
 diagnostic = read_diagnostic(root / ".activation-diagnostic.json")
 if isinstance(diagnostic, tuple):
@@ -409,6 +487,8 @@ print("ABB_STAGING", "complete", (release / ".complete").is_file(),
       "backup", any((p / "before.sqlite3").is_file() for p in records),
       "rollback", any((p / "rolled-back.json").is_file() for p in records),
       "activated", any((p / "activated.json").is_file() for p in records))
+print("ABB_ORDINARY_ACTIVATION", json.dumps(ordinary_activation_evidence(backup_root, declared, active, root_uid=0),
+    sort_keys=True, separators=(",", ":")))
 for unit in ("arthexis.service", "arthexis-mail.timer", "arthexis-mail.service",
              "arthexis-drive.socket", "arthexis-publications.socket"):
     states = []

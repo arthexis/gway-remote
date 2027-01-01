@@ -105,21 +105,6 @@ def read_failed_receipt(request_id, revision, owner_uid):
     return row
 
 
-def replace_failed_playbook(checkout, content, request_id):
-    """Preserve the original immutable recipe before replacing only its playbook."""
-    path = checkout / "arthexis.yml"
-    archive = checkout / (".failed-" + request_id + ".arthexis.yml")
-    previous = read_root_file(path, 0o644)
-    if previous == content:
-        if os.path.lexists(archive):
-            read_root_file(archive, 0o644)
-        return
-    if os.path.lexists(archive) and read_root_file(archive, 0o644) != previous:
-        raise RuntimeError("failed recipe archive differs; review required")
-    atomic(archive, previous, 0o644)
-    atomic(path, content, 0o644, replace=True)
-
-
 def stage(pins, *, apply, preserve_reports=False, preserve_arthexis=False, retry_failed_request=None):
     if set(pins) != set(APPS) or any(not SHA.fullmatch(sha) for sha in pins.values()):
         raise ValueError("two exact application pins required")

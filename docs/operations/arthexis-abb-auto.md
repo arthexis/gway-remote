@@ -16,12 +16,23 @@ activation journal and active release before any manual recovery.
 
 Ordinary deployments of already-active healthy revisions are no-ops. A successful rollout
 requires exact activation, local health and unchanged OCPP service
-process identities. The canonical activation recipe provides a SQLite
-backup and rollback; a pending activation blocks subsequent deployments.
+process identities. The admitted Arthexis source provides its own `bootstrap/prepare-production-bundle.sh`
+and autonomous `deploy.sh install-local`. Remote only acquires the exact
+reviewed source, calls the product preparation hook and invokes that
+installer. The previous redundant unprivileged Arthexis clone is removed;
+the root-owned acquisition still independently checks the exact authorized
+revision and clean checkout. Reports retains its existing independent path.
+The product owns SQLite custody, native Ansible, and rollback;
+a pending activation blocks subsequent deployments. Older releases lacking
+the product preparation hook are not normal deployment candidates.
 No DNS, ingress, runner registration, provider activation or new secrets.
 
 Use an owner-only dispatch with `preview_only=true` and no recovery inputs
-to verify the local route without staging or changing anything. See
+to verify the local route without staging or changing anything. For normal
+4.x activation the existing read-only postflight summarizes the application-owned
+controller receipt and typed migration results without emitting raw paths,
+digests, configuration, or database rows. An unavailable/legacy receipt is
+not evidence of success or failure. See
 [ABB-local deployments](../abb-direct-deploy.md) for the cutover sequence.
 
 ## Persistent email and default administrator
@@ -86,11 +97,11 @@ launch it twice. A subsequent manual run observes the latest recorded
 attempt without automatically initiating another. Uncertain or independent
 same-revision receipts require reconciliation instead.
 
-Only for this explicit retry, the root-owned staging script may replace
-`arthexis.yml` for the same pin, after preserving the old bytes in
-`.failed-<request-id>.arthexis.yml`. All other pinned assets must be identical.
-A differing archive, activation pending marker, changed pin or existing
-child receipt blocks restaging. Reports recipes and policy are preserved.
+Retries require identical pinned runner and acquisition assets. The legacy
+playbook replacement route is retired; do not modify an old same-revision
+recipe to repair the application. Review a corrected application revision
+and request a new deployment. A pending activation marker, changed pin or
+existing child receipt blocks restaging. Historical evidence remains intact. Reports recipes and policy are preserved.
 The installer still rejects incomplete application releases; this is not a
 mechanism for bypassing activation recovery or changing historical receipts.
 

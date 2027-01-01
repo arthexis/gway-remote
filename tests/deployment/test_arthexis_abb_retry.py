@@ -88,24 +88,6 @@ class RetryTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 stage.read_failed_receipt(BASE, SHA, os.getuid())
 
-    def test_recipe_replacement_archives_once(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            playbook = root / "arthexis.yml"
-            archive = root / (".failed-" + BASE + ".arthexis.yml")
-            playbook.write_bytes(b"original")
-            def fixture_read(path, mode=None):
-                self.assertFalse(path.is_symlink())
-                return path.read_bytes()
-            with patch.object(stage, "read_root_file", side_effect=fixture_read):
-                stage.replace_failed_playbook(root, b"corrected", BASE)
-                stage.replace_failed_playbook(root, b"corrected", BASE)
-                self.assertEqual(archive.read_bytes(), b"original")
-                self.assertEqual(playbook.read_bytes(), b"corrected")
-                with self.assertRaises(RuntimeError):
-                    stage.replace_failed_playbook(root, b"different", BASE)
-                self.assertEqual(archive.read_bytes(), b"original")
-
     def test_private_config_accepts_only_expected_webhook_settings(self):
         recipe = (ROOT / "deploy/abb/arthexis.yml").read_text()
         task = recipe.split("Validate persistent owner-controlled web and mail configuration", 1)[1]
