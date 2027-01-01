@@ -85,7 +85,14 @@ target.parent.rename("/root/prior-rehearsal")
 (acquired / ".venv").rename("/root/previous-venv")
 (acquired / ".public-static").rename("/root/previous-static")
 host = subprocess.check_output(["hostname", "-s"], text=True).strip()
-subprocess.run([acquired / "deploy.sh", "install-local", rev, host], check=True)
+result = subprocess.run([acquired / "deploy.sh", "install-local", rev, host],
+                        capture_output=True, text=True)
+# This fixture contains only synthetic data. Preserve the normal CI diagnostic.
+print(result.stdout, result.stderr)
+result.check_returncode()
+if (acquired / "bootstrap/prepare-production-bundle.sh").is_file():
+    assert "using bundled wheels temporarily" in result.stderr
+    assert "Ansible controller: isolated offline environment" in result.stderr
 assert app.generation(app.DB) == 4
 assert not app.enabled(app.DRIVE, "is-enabled")
 assert not app.enabled(app.DRIVE, "is-active")
