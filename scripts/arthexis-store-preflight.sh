@@ -22,7 +22,7 @@ print("ABB_STORE", "bytes", info.st_size, "private", not bool(info.st_mode & 0o0
 METADATA
 # Fixed state and identity checks only. Never print a manifest or service logs.
 sudo -n /usr/bin/python3 -I -B - <<'STATUS'
-import json, os, pathlib, re, stat, subprocess
+import json, os, pathlib, pwd, re, stat, subprocess
 from pathlib import Path
 
 def read_diagnostic(path, *, owner=0):
@@ -61,6 +61,48 @@ def read_diagnostic(path, *, owner=0):
     finally:
         os.close(fd)
 
+def transition_milestones(root, *, root_uid, app_uid):
+    """Inspect fixed private custody metadata only; never open database files."""
+    def private(path, owner, directory=False):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return False
+        expected = stat.S_ISDIR if directory else stat.S_ISREG
+        if (not expected(info.st_mode) or info.st_uid != owner
+                or info.st_mode & 0o077 or (not directory and info.st_nlink != 1)):
+            raise ValueError("unsafe custody metadata")
+        return True
+
+    milestones = {}
+    def observe(name, parent, path, owner, directory=False):
+        milestones[name] = parent and private(path, owner, directory)
+        return milestones[name]
+
+    try:
+        if not private(root, root_uid, True):
+            return {"state": "unavailable"}
+        attempt = root / "transition-v4"
+        reserved = observe("reserved", True, attempt, root_uid, True)
+        observe("before_image", reserved, attempt / "before.sqlite", app_uid)
+        custody = attempt / "custody"
+        has_custody = observe("custody", reserved, custody, app_uid, True)
+        work = custody / "pre-4.0"
+        started = observe("started", has_custody, work, app_uid, True)
+        observe("before_hash", started, work / "before.sha256", app_uid)
+        observe("baseline", started, work / "baseline.sqlite", app_uid)
+        verified = work / "verified"
+        importing = observe("import_started", started, verified, app_uid, True)
+        for key, name in (("archive", "archive.sqlite"), ("inventory", "manifest.json"),
+                          ("report", "private-report.json"), ("checksums", "SHA256SUMS"),
+                          ("candidate", "candidate.sqlite")):
+            observe(key, importing, verified / name, app_uid)
+        observe("prepared_receipt", started, work / "prepared.json", app_uid)
+        return {"state": "observed", **milestones}
+    except (OSError, ValueError):
+        return {"state": "unavailable"}
+
+
 root = Path("/opt/arthexis")
 diagnostic = read_diagnostic(root / ".activation-diagnostic.json")
 if isinstance(diagnostic, tuple):
@@ -83,6 +125,9 @@ if manifest.is_file() and not manifest.is_symlink() and manifest.stat().st_size 
 else:
     print("ABB_BINDING unavailable")
 print("ABB_PENDING", os.path.lexists(root / ".activation-pending"))
+print("ABB_TRANSITION", json.dumps(transition_milestones(
+    Path("/var/lib/arthexis-backups"), root_uid=0, app_uid=pwd.getpwnam("arthexis").pw_uid),
+    sort_keys=True, separators=(",", ":")))
 pins = json.loads(Path("/etc/gway-remote/abb-deployments.json").read_bytes())["applications"]
 declared = pins["arthexis"]
 assert re.fullmatch("[0-9a-f]{40}", declared)
