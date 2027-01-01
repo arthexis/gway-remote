@@ -88,6 +88,9 @@ jobs:
             [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_ACTOR" == arthexis ]]
             [[ "$RECONCILE_ACTIVE_PROVIDER" == 0 && -z "$RETRY_FAILED_REQUEST" ]]
           fi
+          if [[ "$PREVIEW_ONLY" == 1 && "$INSTALL_INTERCALLER" == 0 ]]; then
+            bash scripts/arthexis-store-preflight.sh
+          fi
           if [[ "$INSTALL_INTERCALLER" == 1 ]]; then
             [[ "$PREVIEW_ONLY" == 0 && "$RECONCILE_ACTIVE_PROVIDER" == 0 && -z "$RETRY_FAILED_REQUEST" ]]
           fi
