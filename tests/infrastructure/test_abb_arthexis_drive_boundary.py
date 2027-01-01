@@ -137,7 +137,12 @@ class AbbArthexisDriveBoundaryTests(unittest.TestCase):
             assert name not in staged
         assert "arthexis-acquire.sh" in staged
         acquisition = (root / "deploy/abb/arthexis-acquire.sh").read_text()
-        assert "--require-hashes" in acquisition
+        assert "prepare-production-bundle.sh" in acquisition
+        assert "pip download" not in acquisition
+        assert "deployment/production/application.lock" not in acquisition
+        assert '! -L "$source/bootstrap/prepare-production-bundle.sh"' in acquisition
+        assert '! -L "$source/deploy.sh"' in acquisition
+        assert acquisition.index('! -L "$source/deploy.sh"') < acquisition.index('mkdir "$source/bundle"')
         assert '"$source/deploy.sh" install-local "$1" ocpp-abb-1' in acquisition
 
     def test_gateway_preserves_only_authenticated_drive_typed_results(self):

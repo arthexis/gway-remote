@@ -246,5 +246,55 @@ class DiagnosticTest(unittest.TestCase):
             assert self.read(path, owner=os.getuid()) == "unavailable"
 
 
+    def test_ordinary_activation_receipt_is_bounded_and_sanitized(self):
+        source = (ROOT / "scripts/arthexis-store-preflight.sh").read_text()
+        status = source.split("<<'STATUS'\n", 1)[1].rsplit("\nSTATUS", 1)[0]
+        node = next(n for n in ast.parse(status).body if isinstance(n, ast.FunctionDef)
+                    and n.name == "ordinary_activation_evidence")
+        namespace = dict(stat=stat, os=os, re=re, json=json)
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "<ordinary>", "exec"), namespace)
+        read = namespace["ordinary_activation_evidence"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            root.chmod(0o700)
+            revision = "a" * 40
+            active = root / "releases" / revision / "source"
+            backup = root / (revision + "-fixture")
+            backup.mkdir(mode=0o700)
+            record = {"previous": "private sentinel", "target": str(active),
+                      "controller": {"source": "installed", "core": "2.16.3"}}
+            custody = {"backup": str(backup / "before.sqlite3"), "evidence": str(backup)}
+            def write(path, data):
+                path.write_text(data)
+                path.chmod(0o600)
+            write(backup / "activated.json", json.dumps(record) + "\n" + json.dumps(custody))
+            plan = dict(state="pending", changed=False, pending=1,
+                        plan_sha256="b" * 64, database_sha256="c" * 64)
+            applied = dict(state="migrated", changed=True, pending=0,
+                           plan_sha256="d" * 64, database_sha256="e" * 64)
+            verified = dict(applied, state="ready", changed=False)
+            for name, report in (("plan", plan), ("applied", applied), ("verified", verified)):
+                write(backup / ("migration-" + name + ".json"), json.dumps(report))
+            def observe():
+                return read(root, revision, active, root_uid=os.getuid())
+            assert observe() == {"state": "observed", "controller": record["controller"],
+                                 "planned_pending": 1, "remaining": 0,
+                                 "migration_changed": True, "typed_receipts": True}
+            assert "private sentinel" not in json.dumps(observe())
+            assert "e" * 64 not in json.dumps(observe())
+            assert read(root, "b"*40, active, root_uid=os.getuid()) == {"state": "unavailable"}
+            bad = backup / "migration-verified.json"
+            write(bad, json.dumps(dict(verified, plan_sha256="f" * 64)))
+            assert observe() == {"state": "unavailable"}
+            write(bad, json.dumps(verified))
+            bad.chmod(0o644)
+            assert observe() == {"state": "unavailable"}
+            bad.unlink()
+            bad.symlink_to(backup / "migration-applied.json")
+            assert observe() == {"state": "unavailable"}
+            del record["controller"]
+            write(backup / "activated.json", json.dumps(record) + "\n" + json.dumps(custody))
+            assert observe() == {"state": "legacy"}
+
 if __name__ == "__main__":
     unittest.main()

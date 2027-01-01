@@ -14,14 +14,13 @@ state="$HOME/.local/state"
 umask 077
 exec 9>>"$state/ocpp-abb-1-deploy.lock"
 flock -n 9 || { echo "ABB deployment busy" >&2; exit 3; }
-# A stale approved pin must never silently become the current main revision.
-source="$(mktemp -d "$HOME/.abb-deploy.XXXXXXXX")"
-trap 'rm -rf -- "$source"' EXIT
-GIT_TERMINAL_PROMPT=0 timeout 60 git clone --quiet --depth 1 --single-branch --branch main   "https://github.com/arthexis/$application.git" "$source"
-[[ "$(git -C "$source" rev-parse HEAD)" == "$revision" ]] || exit 4
-[[ -z "$(git -C "$source" status --porcelain --untracked-files=all)" ]] || exit 4
-
 if [[ "$application" == ocpp-reports ]]; then
+  # Reports retains its existing unprivileged checkout and exact pin check.
+  source="$(mktemp -d "$HOME/.abb-deploy.XXXXXXXX")"
+  trap 'rm -rf -- "$source"' EXIT
+  GIT_TERMINAL_PROMPT=0 timeout 60 git clone --quiet --depth 1 --single-branch --branch main "https://github.com/arthexis/$application.git" "$source"
+  [[ "$(git -C "$source" rev-parse HEAD)" == "$revision" ]] || exit 4
+  [[ -z "$(git -C "$source" status --porcelain --untracked-files=all)" ]] || exit 4
   [[ "$(cat /opt/ocpp-reports/role)" == watchtower ]] || exit 2
   for svc in ocpp-csms ocpp-reports-collector ocpp-reports-ingest ocpp-reports-dashboard ocpp-reports-dashboard-admin ocpp-reports-dashboard-audi; do
     systemctl is-active --quiet "$svc.service"
@@ -42,7 +41,8 @@ if [[ "$application" == ocpp-reports ]]; then
     systemctl is-active --quiet "$svc.service"
   done
 else
-  # Only a root-owned acquisition may invoke the product launcher.
+  # Only the root-owned acquisition verifies and invokes the exact product
+  # launcher. There is no discarded second unprivileged checkout.
   # No public ingress, TLS, credential or charger configuration is created.
   sudo -n /usr/bin/systemd-run --quiet --wait --pipe --collect --unit=arthexis-deployment --slice=arthexis.slice -p RuntimeMaxSec=1500 -p TimeoutStopSec=30 -p KillMode=control-group -p MemoryHigh=1200M -p MemoryMax=1600M -p CPUWeight=25 -p IOWeight=25 /bin/bash "$here/arthexis-acquire.sh" "$revision"
 fi
