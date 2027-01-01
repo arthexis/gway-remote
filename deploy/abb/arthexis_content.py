@@ -178,10 +178,15 @@ def bound(row, pin):
 
 
 def terminal(row):
-    require(set(row) == {"application", "request_id", "revision", "declaration_sha256",
-                         "state", "phase", "cleanup_verified", "health", "installed_revision",
-                         "exit_code", "mutated", "started_at", "worker_at", "activation_at",
-                         "verification_at", "observed_at", "outcome_at", "finished_at"})
+    fields = {"application", "request_id", "revision", "declaration_sha256",
+              "state", "phase", "cleanup_verified", "health", "installed_revision",
+              "exit_code", "mutated", "started_at", "worker_at", "activation_at",
+              "verification_at", "observed_at", "outcome_at", "finished_at"}
+    require(set(row) in (fields, fields | {"launcher_uid"}))
+    # The optional observation is included in the existing receipt digest.
+    # Keep the old exact schema valid, but reject every other unknown field.
+    if "launcher_uid" in row:
+        require(type(row["launcher_uid"]) is int and 0 <= row["launcher_uid"] < 2**32 - 1)
     require(row["mutated"] is None or type(row["mutated"]) is bool)
     require(row["phase"] == "terminal" and row["state"] == "succeeded"
             and row["cleanup_verified"] is True and row["health"] is True

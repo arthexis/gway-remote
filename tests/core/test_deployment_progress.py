@@ -1,5 +1,6 @@
 """Hermetic deployment lifecycle across the typed gateway and disposable receipts."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -80,6 +81,8 @@ class ProgressTests(unittest.TestCase):
         first = self.service.deployment(**ARGS)
         self.assertEqual(first["progress"]["phase"], "queued")
         self.assertFalse(first["progress"]["mutated"])
+        self.assertEqual(first["progress"]["selected_revision"], SHA)
+        self.assertIsNone(first["progress"]["launcher_uid"])
         for error, reason in ((ConnectionError("/secret"), "connectivity"),
                               (subprocess.TimeoutExpired("/secret", 1), "timeout")):
             self.pinned.invoke.side_effect = error
@@ -92,6 +95,9 @@ class ProgressTests(unittest.TestCase):
         terminal = self.poll()
         self.assertEqual(terminal["outcome"], "verified")
         self.assertEqual(terminal["installed_revision"], SHA)
+        self.assertEqual(terminal["installed_revision_precision"], "full")
+        self.assertEqual(terminal["revision_match"], "exact")
+        self.assertEqual(terminal["launcher_uid"], os.geteuid())
         self.assertTrue(terminal["health"] and terminal["mutated"])
         self.assertGreaterEqual(terminal["elapsed_ms"], 0)
         self.assertEqual(terminal["repository"], "arthexis/ocpp-reports")
@@ -113,6 +119,8 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual((result["outcome"], result["reason"]), ("failed", "revision_mismatch"))
         self.assertEqual(result["authorized_revision"], SHA)
         self.assertEqual(result["installed_revision"], "f"*40)
+        self.assertEqual(result["selected_revision"], SHA)
+        self.assertEqual(result["revision_match"], "mismatch")
 
     def test_failed_installer_does_not_become_verified(self):
         self.service.deployment(**ARGS)
@@ -130,6 +138,7 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual((result["outcome"], result["reason"]), ("deferred", "capacity"))
         self.assertFalse(result["mutated"])
         self.assertTrue(result["retry_eligible"])
+        self.assertIsNone(result["launcher_uid"])
         self.assertEqual(evidence.failure(BlockingIOError()), "reservation")
         self.assertEqual(evidence.failure(FileNotFoundError()), "dependency")
         self.assertEqual(evidence.failure(PermissionError()), "permission")
@@ -207,6 +216,33 @@ class ProgressTests(unittest.TestCase):
                     "installed_revision": observed, "health": health, "observed_at": evidence.stamp()})
                 self.assertEqual(result["outcome"], outcome)
                 self.assertEqual((result["workflow_run_id"], result["workflow_attempt"]), ("123", "2"))
+
+    def test_blocked_selection_is_not_authorization_or_invocation(self):
+        result = evidence.batch_progress("gway-lcd-sound", SHA, evidence.stamp(),
+                                         "blocked", reason="dependency")
+        self.assertEqual(result["selected_revision"], SHA)
+        self.assertIsNone(result["authorized_revision"])
+        self.assertIsNone(result["launcher_uid"])
+        self.assertEqual(result["revision_match"], "unknown")
+
+    def test_lcd_prefix_is_not_exact_or_verified(self):
+        start = evidence.stamp()
+        result = evidence.batch_progress("gway-lcd-sound", SHA, start, "installed", {
+            "installed_revision": SHA[:12], "health": True, "observed_at": evidence.stamp()
+        }, launcher_uid=1000)
+        self.assertEqual(result["installed_revision"], SHA[:12])
+        self.assertEqual(result["selected_revision"], SHA)
+        self.assertEqual(result["installed_revision_precision"], "prefix")
+        self.assertEqual(result["revision_match"], "prefix_only")
+        self.assertEqual(result["outcome"], "unknown")
+        self.assertEqual(result["launcher_uid"], 1000)
+
+    def test_legacy_and_invalid_uid_remain_unknown(self):
+        for uid in (None, True, -1, 2**32, "1000", "private"):
+            row = {"state": "succeeded", "launcher_uid": uid}
+            self.assertIsNone(evidence.progress(APP, SHA, row)["launcher_uid"])
+            self.assertNotIn("launcher_uid", evidence.public_receipt(row))
+        self.assertEqual(evidence.public_receipt({"launcher_uid": 0})["launcher_uid"], 0)
 
     def test_pointer_change_invalidates_probe(self):
         with patch.object(evidence, "installed", side_effect=[SHA, "d"*40]), \

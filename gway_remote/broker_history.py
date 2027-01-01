@@ -63,10 +63,12 @@ def eligible(row):
     fields = {"application", "request_id", "revision", "declaration_sha256",
               "started_at", "worker_at", "activation_at", "verification_at",
               "observed_at", "outcome_at", "finished_at", "installed_revision",
-              "health", "mutated", "state", "exit_code", "phase", "cleanup_verified"}
+              "health", "mutated", "state", "exit_code", "phase", "cleanup_verified", "launcher_uid"}
     # Conservative first version: only a completed successful publication with
     # positive kernel cleanup and verified matching installed revision.
-    return (row.keys() <= fields and row.get("phase") == "terminal"
+    return (row.keys() <= fields
+            and ("launcher_uid" not in row or broker.evidence._launcher_uid(row["launcher_uid"]) is not None)
+            and row.get("phase") == "terminal"
             and row.get("state") == "succeeded" and row.get("cleanup_verified") is True
             and row.get("installed_revision") == row["revision"]
             and row.get("health") is True and type(row.get("exit_code")) is int
