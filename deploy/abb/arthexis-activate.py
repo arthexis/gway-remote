@@ -1,5 +1,7 @@
 #!/usr/bin/python3
 """Transaction boundary for explicit Arthexis deployment, never eligibility staging."""
+from contextlib import closing
+import hashlib
 import fcntl
 import json
 import os
@@ -179,14 +181,138 @@ def prepare_assets(source):
         stage.rename(public)
 
 
+def presentation_release(target):
+    version = target / "VERSION"
+    if not version.exists():
+        return False
+    return version.read_text().strip().startswith("4.")
+
+
+def generation(path):
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        rows = db.execute("SELECT generation FROM base_schemageneration").fetchall()
+    if rows not in ([(2,)], [(4,)]):
+        raise RuntimeError("unrecognized store generation")
+    return rows[0][0]
+
+
+def fingerprint(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def require_stopped_writers(*, providers_only=False):
+    managed = [] if providers_only else [SERVICE, "arthexis-mail.timer", "arthexis-mail.service"]
+    # Independent observations are still required by the native lifecycle.
+    units = subprocess.check_output([
+        "systemctl", "list-units", "--no-legend", "--plain", "--no-pager",
+        "--state=active,activating,deactivating,reloading", *managed,
+        "arthexis-drive.socket", "arthexis-drive@*.service",
+        "arthexis-publications.socket", "arthexis-publications@*.service",
+    ], text=True, timeout=10)
+    if units.strip():
+        raise RuntimeError("Arthexis writers not quiescent")
+    if any(os.path.lexists(str(DB) + suffix) for suffix in ("-wal", "-shm", "-journal")):
+        raise RuntimeError("standalone store required")
+
+
+def run_preparation(target, image, custody, digest):
+    # Root-owned parent stays inaccessible to web/mail and to the relay.
+    # Expose just the input and private output in a transient mount namespace.
+    result = subprocess.run([
+        "/usr/bin/systemd-run", "--quiet", "--wait", "--pipe", "--collect",
+        "--unit=arthexis-store-preparation", "--slice=arthexis.slice",
+        "-p", "User=arthexis", "-p", "Group=arthexis", "-p", "UMask=0077",
+        "-p", "BindsTo=arthexis-deployment.service", "-p", "KillMode=control-group",
+        "-p", "RuntimeMaxSec=540", "-p", "PrivateNetwork=yes", "-p", "PrivateTmp=yes",
+        "-p", "NoNewPrivileges=yes", "-p", "ProtectSystem=strict", "-p", "ProtectHome=yes",
+        "-p", "InaccessiblePaths=/etc/arthexis /var/lib/arthexis",
+        "-p", "TemporaryFileSystem=/run",
+        "-p", f"BindReadOnlyPaths={image}:/run/before.sqlite",
+        "-p", f"BindPaths={custody}:/run/custody",
+        "-p", "ReadWritePaths=/run/custody",
+        "-p", "WorkingDirectory=" + str(target),
+        "--setenv=PATH=" + str(target / ".venv/bin") + ":/usr/bin:/bin",
+        "/bin/sh", str(target / "deploy.sh"), "prepare-store",
+        "/run/before.sqlite", digest, "/run/custody",
+    ], stdin=subprocess.DEVNULL, capture_output=True, timeout=570)
+    if result.returncode or result.stdout != b"prepared\n":
+        raise RuntimeError("private Arthexis store preparation failed")
+
+
+def prepare_presentation(target, snapshot):
+    """A 4.x release with a generation 2 before-image is the sole import edge."""
+    if snapshot is None or generation(snapshot) == 4:
+        return None
+    require_stopped_writers()
+    attempt = BACKUPS / "transition-v4"
+    attempt.mkdir(mode=0o700, exist_ok=False)
+    sync_dir(BACKUPS)
+    image = attempt / "before.sqlite"
+    custody = attempt / "custody"
+    custody.mkdir(mode=0o700)
+    shutil.copyfile(snapshot, image)
+    image.chmod(0o400)
+    digest = fingerprint(snapshot)
+    if fingerprint(image) != digest:
+        raise RuntimeError("before-image mismatch")
+    for item in (image, custody):
+        shutil.chown(item, user="arthexis", group="arthexis")
+    sync_dir(attempt)
+    run_preparation(target, image, custody, digest)
+    work = custody / "pre-4.0"
+    verified = work / "verified"
+    receipt = work / "prepared.json"
+    if any(p.is_symlink() or not p.is_dir() for p in (custody, work, verified)):
+        raise RuntimeError("unsafe preparation directory")
+    files = ("candidate.sqlite", "manifest.json", "archive.sqlite", "private-report.json")
+    for path in (receipt, *(verified / name for name in files)):
+        if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+            raise RuntimeError("unsafe preparation evidence")
+    result = json.loads(receipt.read_text())
+    if (fingerprint(snapshot) != digest or result["before"] != digest
+            or result["verified"] != {name: fingerprint(verified / name) for name in files}):
+        raise RuntimeError("preparation evidence mismatch")
+    manifest = json.loads((verified / "manifest.json").read_text())
+    if (manifest["snapshot_sha256"] != result["verified"]["archive.sqlite"]
+            or manifest["integrity"] != "ok" or manifest["foreign_key_errors"] != 0):
+        raise RuntimeError("invalid archive inventory")
+    candidate = verified / "candidate.sqlite"
+    checked_db(candidate)
+    if generation(candidate) != 4:
+        raise RuntimeError("invalid prepared generation")
+    require_stopped_writers()
+    return candidate
+
+
+def install_candidate(candidate):
+    """Replace only while fenced. The immutable before-image remains in custody."""
+    with tempfile.NamedTemporaryFile(dir=DATA, delete=False) as stage:
+        with candidate.open("rb") as source:
+            shutil.copyfileobj(source, stage)
+        stage.flush()
+        os.fsync(stage.fileno())
+    staged = Path(stage.name)
+    if fingerprint(staged) != fingerprint(candidate):
+        raise RuntimeError("candidate copy mismatch")
+    shutil.chown(staged, user="arthexis", group="arthexis")
+    require_stopped_writers()
+    os.replace(staged, DB)
+    sync_dir(DATA)
+
+
 def activate(revision):
     target = ROOT / "releases" / revision / "source"
     if (target.parent / ".complete").read_text().strip() != revision:
         raise RuntimeError("incomplete release")
     pointer = ROOT / "current"
+    old = os.readlink(pointer) if pointer.is_symlink() else None
+    presentation = presentation_release(target)
+    if presentation and old != str(target):
+        # Refuse an unfenced provider before touching assets, journal or services.
+        require_stopped_writers(providers_only=True)
     if (ROOT / ".managed-ingress").is_file():
         prepare_assets(target)
-    old = os.readlink(pointer) if pointer.is_symlink() else None
     if old == str(target):
         run("systemctl", "daemon-reload")
         run("systemctl", "start", SERVICE)
@@ -214,6 +340,9 @@ def activate(revision):
     run("systemctl", "stop", SERVICE)
     evidence = Path(tempfile.mkdtemp(prefix=revision + "-", dir=BACKUPS))
     snapshot = evidence / "before.sqlite3" if old else None
+    if presentation:
+        require_stopped_writers()
+    original = fingerprint(DB) if presentation and snapshot else None
     if snapshot:
         backup(DB, snapshot)
     # Record durable recovery evidence before first schema change.
@@ -222,12 +351,25 @@ def activate(revision):
                                        "evidence": str(evidence)}))
         stream.flush()
         os.fsync(stream.fileno())
+    starting = False
+    mutated = False
     try:
-        validate_generation(target)
-        migrate(target, ["migrate", "--noinput"])
-        migrate(target, ["seed"])
+        candidate = prepare_presentation(target, snapshot) if presentation else None
+        if presentation and snapshot:
+            require_stopped_writers()
+            if fingerprint(DB) != original:
+                raise RuntimeError("before-image drift during preparation")
+        mutated = True
+        if candidate:
+            install_candidate(candidate)
+        else:
+            if not presentation:
+                validate_generation(target)
+            migrate(target, ["migrate", "--noinput"])
+            migrate(target, ["seed"])
         checked_db(DB)
         point(str(target))
+        starting = True
         run("systemctl", "start", SERVICE)
         ready(target)
         run("systemctl", "enable", SERVICE)
@@ -235,7 +377,12 @@ def activate(revision):
         # If stop or rollback fails, retain the pending marker for explicit
         # reconciliation; do not claim success or attempt automatic replay.
         run("systemctl", "stop", SERVICE)
-        restore(snapshot, evidence)
+        if presentation and starting:
+            raise RuntimeError("possible new writes; retain both images for recovery")
+        if mutated:
+            if presentation:
+                require_stopped_writers()
+            restore(snapshot, evidence)
         point(old)
         if old:
             run("systemctl", "start", SERVICE)
