@@ -33,7 +33,7 @@ class DiagnosticTest(unittest.TestCase):
         parsed = ast.parse(status)
         function = next(node for node in parsed.body if isinstance(node, ast.FunctionDef)
                         and node.name == "transition_milestones")
-        namespace = dict(stat=stat)
+        namespace = dict(stat=stat, re=re)
         exec(compile(ast.Module(body=[function], type_ignores=[]), "<milestones>", "exec"), namespace)
         read = namespace["transition_milestones"]
         with tempfile.TemporaryDirectory() as folder:
@@ -111,6 +111,13 @@ class DiagnosticTest(unittest.TestCase):
                         "inventory_ok": True, "candidate_check": "ok", "snapshot_matches": True,
                         "rollback_image": "absent"}
             assert observe() == expected
+            retry = root / ("transition-v4-retry-" + revision)
+            attempt.rename(retry)
+            assert observe() == expected
+            work = retry / "custody/pre-4.0"
+            verified = work / "verified"
+            before = retry / "before.sqlite"
+            candidate = verified / "candidate.sqlite"
             failed = prior / "db.sqlite3"
             failed.write_bytes(candidate.read_bytes())
             failed.chmod(0o600)
@@ -150,6 +157,63 @@ class DiagnosticTest(unittest.TestCase):
             assert observed() == "successful_exit"
             events.append({"_PID": "1", "UNIT": unit, "UNIT_RESULT": "oom-kill"})
             assert observed() == "failed"
+
+    def test_writer_inventory_does_not_export_process_identity(self):
+        source = (ROOT / "scripts/arthexis-store-preflight.sh").read_text()
+        status = source.split("<<'STATUS'\n", 1)[1].rsplit("\nSTATUS", 1)[0]
+        function = next(node for node in ast.parse(status).body if isinstance(node, ast.FunctionDef)
+                        and node.name == "writer_inventory")
+        namespace = dict(stat=stat, os=os)
+        exec(compile(ast.Module(body=[function], type_ignores=[]), "<writer>", "exec"), namespace)
+        read = namespace["writer_inventory"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            db = root / "db"
+            db.write_text("synthetic database")
+            proc = root / "proc"
+            process = proc / "123"
+            (process / "fd").mkdir(parents=True)
+            (process / "fdinfo").mkdir()
+            (process / "cgroup").write_text("0::/app.slice/arthexis.service")
+            (process / "fd/6").symlink_to(db)
+            (process / "fdinfo/6").write_text("flags:\t02\n")
+            evidence = read(db, proc, app_uid=os.getuid())
+            assert evidence == {"state": "observed", "holders": {"web_write": 1}}
+            assert "123" not in json.dumps(evidence)
+            (process / "fdinfo/6").write_text("flags:\t00\n")
+            assert read(db, proc, app_uid=os.getuid())["holders"] == {"web_read": 1}
+
+    def test_historical_writer_starts_count_only_fixed_units(self):
+        source = (ROOT / "scripts/arthexis-store-preflight.sh").read_text()
+        status = source.split("<<'STATUS'\n", 1)[1].rsplit("\nSTATUS", 1)[0]
+        parsed = ast.parse(status)
+        functions = [node for node in parsed.body if isinstance(node, ast.FunctionDef)
+                     and node.name in ("transition_milestones", "writer_starts_during_preparation")]
+        namespace = dict(stat=stat, os=os, re=re, json=json, subprocess=subprocess)
+        exec(compile(ast.Module(body=functions, type_ignores=[]), "<starts>", "exec"), namespace)
+        read = namespace["writer_starts_during_preparation"]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            revision = "a" * 40
+            path = root / ("transition-v4-retry-" + revision)
+            path.mkdir(mode=0o700)
+            before = path / "before.sqlite"
+            before.write_text("before")
+            before.chmod(0o400)
+            os.utime(before, (100, 100))
+            record = root / (revision + "-fixture")
+            record.mkdir(mode=0o700)
+            receipt = record / "rolled-back.json"
+            receipt.write_text("{}")
+            receipt.chmod(0o600)
+            os.utime(receipt, (150, 150))
+            events = [{"_PID": "1", "UNIT": "arthexis.service", "JOB_TYPE": "start", "JOB_RESULT": "done"},
+                      {"_PID": "1", "UNIT": "arthexis-mail.service", "JOB_TYPE": "start", "JOB_RESULT": "failed"},
+                      {"_PID": "1", "UNIT": "private-unrelated.service", "JOB_TYPE": "start", "JOB_RESULT": "done"}]
+            output = "\n".join(json.dumps(row) for row in events)
+            with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout=output)):
+                assert read(root, revision, root_uid=os.getuid(), app_uid=os.getuid()) == {
+                    "state": "observed", "starts": {"web": 1}}
 
     def test_only_exact_private_fixed_record_is_returned(self):
         with tempfile.TemporaryDirectory() as work:
