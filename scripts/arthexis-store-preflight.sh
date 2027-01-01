@@ -64,7 +64,7 @@ def read_diagnostic(path, *, owner=0):
     finally:
         os.close(fd)
 
-def transition_milestones(root, *, root_uid, app_uid):
+def transition_milestones(root, *, root_uid, app_uid, attempt_name="transition-v4"):
     """Inspect fixed private custody metadata only; never open database files."""
     def private(path, owner, directory=False):
         try:
@@ -85,7 +85,9 @@ def transition_milestones(root, *, root_uid, app_uid):
     try:
         if not private(root, root_uid, True):
             return {"state": "unavailable"}
-        attempt = root / "transition-v4"
+        if not re.fullmatch(r"transition-v4(?:-retry-[a-f0-9]{40})?", attempt_name):
+            return {"state": "unavailable"}
+        attempt = root / attempt_name
         reserved = observe("reserved", True, attempt, root_uid, True)
         observe("before_image", reserved, attempt / "before.sqlite", app_uid)
         custody = attempt / "custody"
@@ -108,7 +110,11 @@ def transition_milestones(root, *, root_uid, app_uid):
 
 def prepared_evidence(root, revision, *, root_uid, app_uid):
     """Compare private fixed evidence and read only SQLite integrity/generation."""
-    milestones = transition_milestones(root, root_uid=root_uid, app_uid=app_uid)
+    if not re.fullmatch("[a-f0-9]{40}", revision):
+        return {"state": "unavailable"}
+    retry_name = "transition-v4-retry-" + revision
+    attempt_name = retry_name if os.path.lexists(root / retry_name) else "transition-v4"
+    milestones = transition_milestones(root, root_uid=root_uid, app_uid=app_uid, attempt_name=attempt_name)
     if milestones.get("prepared_receipt") is not True:
         return {"state": "not_prepared"}
 
@@ -131,9 +137,9 @@ def prepared_evidence(root, revision, *, root_uid, app_uid):
         return json.loads(regular(path, uid, 65536).read_bytes())
 
     try:
-        work = root / "transition-v4/custody/pre-4.0"
+        work = root / attempt_name / "custody/pre-4.0"
         verified = work / "verified"
-        before = digest(root / "transition-v4/before.sqlite", app_uid)
+        before = digest(root / attempt_name / "before.sqlite", app_uid)
         receipt = record(work / "prepared.json", app_uid)
         files = ("candidate.sqlite", "manifest.json", "archive.sqlite", "private-report.json")
         hashes = {name: digest(verified / name, app_uid) for name in files}
@@ -223,6 +229,127 @@ def preparation_manager_outcome(root, revision, *, root_uid):
         return "unavailable"
 
 
+def writer_inventory(database, proc, *, app_uid):
+    """Read only fd metadata for this exact inode; never output PIDs, paths or args."""
+    info = database.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != app_uid:
+        return {"state": "unavailable"}
+    counts = {}
+    complete = True
+    examined = 0
+    processes = sorted(proc.glob("[0-9]*"))
+    if len(processes) > 4096:
+        return {"state": "unavailable"}
+    for process in processes:
+        try:
+            owner = process.stat().st_uid
+            descriptors = list((process / "fd").iterdir())
+        except FileNotFoundError:
+            continue
+        except OSError:
+            complete = False
+            continue
+        for fd in descriptors:
+            examined += 1
+            if examined > 32768:
+                return {"state": "unavailable"}
+            try:
+                if not os.path.samestat(info, fd.stat()):
+                    continue
+                flags_text = (process / "fdinfo" / fd.name).read_text()
+                flags = int(next(line.split()[1] for line in flags_text.splitlines()
+                                 if line.startswith("flags:")), 8)
+                cgroup = (process / "cgroup").read_text()
+                category = ("root" if owner == 0 else "app_other" if owner == app_uid else "other_uid")
+                if owner == app_uid:
+                    for key, pattern in (("web", "/arthexis.service"),
+                                         ("mail", "/arthexis-mail.service"),
+                                         ("drive", "/arthexis-drive@"),
+                                         ("publications", "/arthexis-publications@")):
+                        if pattern in cgroup:
+                            category = key
+                            break
+                access = "read" if flags & os.O_ACCMODE == os.O_RDONLY else "write"
+                label = category + "_" + access
+                counts[label] = counts.get(label, 0) + 1
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError, IndexError, StopIteration):
+                complete = False
+    if not os.path.samestat(info, database.lstat()):
+        return {"state": "unavailable"}
+    return {"state": "observed" if complete else "partial", "holders": counts}
+
+
+def writer_starts_during_preparation(root, revision, *, root_uid, app_uid):
+    """Count only fixed service manager start results during the retained retry."""
+    try:
+        if not re.fullmatch("[a-f0-9]{40}", revision):
+            return {"state": "unavailable"}
+        attempt_name = "transition-v4-retry-" + revision
+        if transition_milestones(root, root_uid=root_uid, app_uid=app_uid,
+                                 attempt_name=attempt_name).get("before_image") is not True:
+            return {"state": "unavailable"}
+        records = list(root.glob(revision + "-*"))
+        if len(records) != 1:
+            return {"state": "unavailable"}
+        info = records[0].lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != root_uid or info.st_mode & 0o077:
+            return {"state": "unavailable"}
+        rollback = (records[0] / "rolled-back.json").lstat()
+        if (not stat.S_ISREG(rollback.st_mode) or rollback.st_uid != root_uid
+                or rollback.st_mode & 0o077 or rollback.st_nlink != 1):
+            return {"state": "unavailable"}
+        image = (root / attempt_name / "before.sqlite").lstat()
+        start, end = int(image.st_mtime), int(rollback.st_mtime)
+        if not 0 < end - start <= 1800:
+            return {"state": "unavailable"}
+        calls = subprocess.run(
+            ["/usr/bin/journalctl", "--quiet", "--no-pager", "--output=json",
+             "--output-fields=_PID,UNIT,JOB_TYPE,JOB_RESULT",
+             "--since=@" + str(start), "--until=@" + str(end), "--lines=1000", "_PID=1"],
+            capture_output=True, text=True, timeout=8)
+        if calls.returncode or len(calls.stdout) > 524288:
+            return {"state": "unavailable"}
+        counts = {}
+        for line in calls.stdout.splitlines():
+            row = json.loads(line)
+            unit = row.get("UNIT")
+            if (row.get("_PID") != "1" or row.get("JOB_TYPE") != "start"
+                    or row.get("JOB_RESULT") != "done" or not isinstance(unit, str)):
+                continue
+            category = {"arthexis.service": "web", "arthexis-mail.service": "mail",
+                        "arthexis-drive.socket": "drive_socket",
+                        "arthexis-publications.socket": "publication_socket"}.get(unit)
+            if unit.startswith("arthexis-drive@"):
+                category = "drive_instance"
+            elif unit.startswith("arthexis-publications@"):
+                category = "publication_instance"
+            if category:
+                counts[category] = counts.get(category, 0) + 1
+        return {"state": "observed" if calls.stdout else "no_events", "starts": counts}
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return {"state": "unavailable"}
+
+
+def active_writer_guards():
+    """Read effective unit properties, returning only a fixed boolean per unit."""
+    units = ("arthexis.service", "arthexis-mail.service", "arthexis-drive.socket",
+             "arthexis-drive@.service", "arthexis-publications.socket")
+    result = {}
+    for unit in units:
+        try:
+            call = subprocess.run(["systemctl", "show", unit, "-p", "Conditions", "--value"],
+                                  capture_output=True, text=True, timeout=4)
+            if call.returncode or len(call.stdout) > 16384:
+                result[unit] = "unavailable"
+            else:
+                result[unit] = "/opt/arthexis/.activation-pending" in call.stdout
+        except (OSError, subprocess.SubprocessError):
+            result[unit] = "unavailable"
+    return result
+
+
 root = Path("/opt/arthexis")
 diagnostic = read_diagnostic(root / ".activation-diagnostic.json")
 if isinstance(diagnostic, tuple):
@@ -251,6 +378,19 @@ print("ABB_TRANSITION", json.dumps(transition_milestones(
 pins = json.loads(Path("/etc/gway-remote/abb-deployments.json").read_bytes())["applications"]
 declared = pins["arthexis"]
 assert re.fullmatch("[0-9a-f]{40}", declared)
+app_uid = pwd.getpwnam("arthexis").pw_uid
+retry_name = "transition-v4-retry-" + declared
+backup_root = Path("/var/lib/arthexis-backups")
+if os.path.lexists(backup_root / retry_name):
+    print("ABB_RETRY_TRANSITION", json.dumps(transition_milestones(
+        backup_root, root_uid=0, app_uid=app_uid, attempt_name=retry_name),
+        sort_keys=True, separators=(",", ":")))
+print("ABB_WRITER_INVENTORY", json.dumps(writer_inventory(
+    Path("/var/lib/arthexis/db.sqlite3"), Path("/proc"), app_uid=app_uid),
+    sort_keys=True, separators=(",", ":")))
+print("ABB_WRITER_GUARDS", json.dumps(active_writer_guards(), sort_keys=True, separators=(",", ":")))
+print("ABB_WRITER_STARTS", json.dumps(writer_starts_during_preparation(
+    backup_root, declared, root_uid=0, app_uid=app_uid), sort_keys=True, separators=(",", ":")))
 print("ABB_PREPARED_EVIDENCE", json.dumps(prepared_evidence(
     Path("/var/lib/arthexis-backups"), declared, root_uid=0,
     app_uid=pwd.getpwnam("arthexis").pw_uid), sort_keys=True, separators=(",", ":")))
