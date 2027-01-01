@@ -252,7 +252,12 @@ full SHA; a blocked workflow may still identify it without acquiring authorizati
 (the legacy authorized_revision remains null). Observed revision precision is
 full, prefix, development or unknown; revision_match is exact, prefix_only,
 mismatch or unknown, and never substitutes for the independent health/cleanup
-verification. The launcher_uid is the effective local numeric UID at the
+verification. Terminal verification uses the immutable selected SHA, not a
+later resolution of main. Legacy and selected fields, when both present, and
+any explicit receipt revision must agree. Without the legacy field, a matching
+correlated receipt revision is required; a selected SHA by itself proves
+nothing. This changes evidence interpretation only, not execution admission.
+The launcher_uid is the effective local numeric UID at the
 installer invocation boundary, not a claim about subprocess privilege changes.
 Prior receipts without this observation retain null; no account is inferred
 from the current node or transport. These additive fields neither change

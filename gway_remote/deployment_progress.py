@@ -151,6 +151,13 @@ def progress(application, revision, receipt, *, code=None, synchronous=False,
     observed = times.get("observed_at")
     actual = _revision(receipt.get("installed_revision"))
     selected = _full_revision(selected_revision if selected_revision is not None else revision)
+    # The caller supplies the immutable request selection, not the newest ref.
+    # During migration the legacy field remains a compatibility binding. If
+    # both exist they must agree; an explicit receipt binding must agree too.
+    selection_conflict = (
+        (revision is not None and _full_revision(revision) != selected)
+        or ("revision" in receipt and _full_revision(receipt["revision"]) != selected)
+    )
     precision = ("full" if actual and len(actual) == 40 else
                  "prefix" if actual and len(actual) == 12 else
                  "development" if actual else "unknown")
@@ -182,13 +189,15 @@ def progress(application, revision, receipt, *, code=None, synchronous=False,
                   or not times.get("activation_at") or not times.get("verification_at")
                   or not start <= times["activation_at"] <= times["verification_at"] <= observed)):
             reason = "verification_missing"
-        elif actual and revision and not (actual == revision or
-                                          len(actual) == 12 and revision.startswith(actual)):
+        elif selection_conflict or match == "mismatch":
             result, reason = "failed", "revision_mismatch"
         elif health is False:
             result, reason = "failed", "unhealthy"
-        elif (actual and len(actual) == 40 and actual == revision and health is True
-              and raw is None and not reason and not receipt.get("cleanup_pending")):
+        elif (match == "exact" and health is True
+              and raw is None and not reason and not receipt.get("cleanup_pending")
+              # When the old field is absent, a selected SHA alone is not a
+              # receipt. Require the existing correlated request observation.
+              and (revision is not None or receipt.get("revision") == selected)):
             result, action = "verified", "none"
         else:
             reason = "verification_missing"

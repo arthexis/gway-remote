@@ -112,6 +112,24 @@ class ProgressTests(unittest.TestCase):
         self.spawn.assert_called_once()
         self.service.deployment_preview.assert_called_once()
 
+    def test_status_retains_original_selection_when_live_declaration_moves(self):
+        self.service.deployment(**ARGS)
+        self.work()
+        original = self.poll()
+        # The deployment declaration and preview now represent a new release.
+        # Status must not re-resolve it or overwrite the settled receipt.
+        newer = "f" * 40
+        declaration = self.opts["resolve"](APP)
+        self.opts["resolve"] = lambda _: {**declaration, "revision": newer}
+        self.service.deployment_preview.return_value = {"revision": newer}
+        with patch.object(broker, "_write_receipt") as write:
+            self.assertEqual(self.poll(), original)
+            write.assert_not_called()
+        self.assertEqual(original["selected_revision"], SHA)
+        self.assertEqual(original["revision_match"], "exact")
+        self.service.deployment_preview.assert_called_once()
+        self.spawn.assert_called_once()
+
     def test_mismatched_active_revision_never_overwrites_authorized_pin(self):
         self.service.deployment(**ARGS)
         self.work("f"*40)
@@ -224,6 +242,37 @@ class ProgressTests(unittest.TestCase):
         self.assertIsNone(result["authorized_revision"])
         self.assertIsNone(result["launcher_uid"])
         self.assertEqual(result["revision_match"], "unknown")
+
+    def test_terminal_outcome_follows_correlated_immutable_selection(self):
+        start = "2026-01-01T00:00:00Z"
+        receipt = dict(state="succeeded", started_at=start, activation_at=start,
+                       verification_at=start, observed_at=start, finished_at=start,
+                       installed_revision=SHA, health=True, cleanup_verified=True,
+                       exit_code=0)
+        newer = "f" * 40
+        cases = (
+            (SHA, None, {}, "verified", "exact"),
+            (SHA, SHA, {"revision": SHA}, "verified", "exact"),
+            (SHA, newer, {"revision": newer}, "failed", "mismatch"),
+            (newer, SHA, {"revision": SHA}, "failed", "exact"),
+            (SHA, SHA, {"revision": newer}, "failed", "exact"),
+            (SHA, "not-a-revision", {}, "failed", "unknown"),
+            (None, SHA, {"revision": SHA}, "verified", "exact"),
+            (None, SHA, {}, "unknown", "exact"),
+            (None, SHA, {"revision": newer}, "failed", "exact"),
+            (None, SHA, {"revision": SHA, "cleanup_verified": False}, "unknown", "exact"),
+            (None, SHA, {"revision": SHA, "health": False}, "failed", "exact"),
+            (None, SHA, {"revision": SHA, "installed_revision": SHA[:12]}, "unknown", "prefix_only"),
+        )
+        for legacy, selection, changes, outcome, match in cases:
+            with self.subTest(legacy=legacy, selection=selection, changes=changes):
+                result = evidence.progress(APP, legacy, {**receipt, **changes},
+                                           selected_revision=selection)
+                self.assertEqual(result["outcome"], outcome)
+                self.assertEqual(result["revision_match"], match)
+                self.assertFalse(result["retry_eligible"])
+                if outcome == "verified":
+                    self.assertEqual(result["installed_revision"], result["selected_revision"])
 
     def test_lcd_prefix_is_not_exact_or_verified(self):
         start = evidence.stamp()
