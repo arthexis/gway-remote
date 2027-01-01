@@ -34,7 +34,10 @@ def read_diagnostic(path, *, owner=0):
              "store_sidecar_present", "store_file_identity",
              "store_owner_or_mode", "store_size_unsupported",
              "store_space_insufficient", "store_journal_mode",
-             "store_header_format", "activation_failed"}
+             "store_header_format", "activation_failed",
+             "preparation_process_failed", "preparation_process_unavailable",
+             "preparation_evidence_invalid", "candidate_validation_failed",
+             "before_image_drift", "candidate_install_failed"}
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
@@ -176,6 +179,50 @@ def prepared_evidence(root, revision, *, root_uid, app_uid):
         return {"state": "unavailable"}
 
 
+def preparation_manager_outcome(root, revision, *, root_uid):
+    """Return only the fixed system manager outcome around the recorded rollback."""
+    try:
+        if not re.fullmatch("[a-f0-9]{40}", revision):
+            return "unavailable"
+        ri = root.lstat()
+        if not stat.S_ISDIR(ri.st_mode) or ri.st_uid != root_uid or ri.st_mode & 0o077:
+            return "unavailable"
+        records = list(root.glob(revision + "-*"))
+        if len(records) != 1:
+            return "unavailable"
+        info = records[0].lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != root_uid or info.st_mode & 0o077:
+            return "unavailable"
+        rollback = (records[0] / "rolled-back.json").lstat()
+        if (not stat.S_ISREG(rollback.st_mode) or rollback.st_uid != root_uid
+                or rollback.st_mode & 0o077 or rollback.st_nlink != 1):
+            return "unavailable"
+        unit = "arthexis-store-preparation.service"
+        end = int(rollback.st_mtime) + 2
+        proc = subprocess.run(
+            ["/usr/bin/journalctl", "--quiet", "--no-pager", "--output=json",
+             "--output-fields=_PID,MESSAGE,UNIT,UNIT_RESULT,EXIT_CODE,EXIT_STATUS,JOB_RESULT",
+             "--since=@" + str(end - 900), "--until=@" + str(end), "--lines=80",
+             "_PID=1", "UNIT=" + unit], capture_output=True, text=True, timeout=8)
+        if proc.returncode or len(proc.stdout) > 262144:
+            return "unavailable"
+        outcome = "no_terminal_event"
+        for line in proc.stdout.splitlines():
+            event = json.loads(line)
+            if (event.get("_PID") != "1" or event.get("UNIT") != unit):
+                continue
+            msg = event.get("MESSAGE")
+            if event.get("UNIT_RESULT") in ("exit-code", "signal", "timeout", "oom-kill"):
+                outcome = "failed"
+            elif msg == unit + ": Deactivated successfully.":
+                outcome = "successful_exit"
+            elif isinstance(msg, str) and re.fullmatch(re.escape(unit) + r": Failed with result '(exit-code|signal|timeout|oom-kill)'\.", msg):
+                outcome = "failed"
+        return outcome
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return "unavailable"
+
+
 root = Path("/opt/arthexis")
 diagnostic = read_diagnostic(root / ".activation-diagnostic.json")
 if isinstance(diagnostic, tuple):
@@ -207,6 +254,8 @@ assert re.fullmatch("[0-9a-f]{40}", declared)
 print("ABB_PREPARED_EVIDENCE", json.dumps(prepared_evidence(
     Path("/var/lib/arthexis-backups"), declared, root_uid=0,
     app_uid=pwd.getpwnam("arthexis").pw_uid), sort_keys=True, separators=(",", ":")))
+print("ABB_PREPARATION_MANAGER", preparation_manager_outcome(
+    Path("/var/lib/arthexis-backups"), declared, root_uid=0))
 release = root / "releases" / declared
 records = list(Path("/var/lib/arthexis-backups").glob(declared + "-*"))
 print("ABB_STAGING", "complete", (release / ".complete").is_file(),

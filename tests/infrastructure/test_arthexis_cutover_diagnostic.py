@@ -2,6 +2,8 @@
 import ast
 import hashlib
 import sqlite3
+import subprocess
+from unittest.mock import patch
 import json
 import os
 from pathlib import Path
@@ -119,6 +121,35 @@ class DiagnosticTest(unittest.TestCase):
             candidate.unlink()
             candidate.symlink_to(before)
             assert observe() == {"state": "not_prepared"}
+
+    def test_preparation_manager_only_reports_fixed_event_result(self):
+        source = (ROOT / "scripts/arthexis-store-preflight.sh").read_text()
+        status = source.split("<<'STATUS'\n", 1)[1].rsplit("\nSTATUS", 1)[0]
+        function = next(node for node in ast.parse(status).body if isinstance(node, ast.FunctionDef)
+                        and node.name == "preparation_manager_outcome")
+        namespace = dict(stat=stat, re=re, json=json, subprocess=subprocess)
+        exec(compile(ast.Module(body=[function], type_ignores=[]), "<manager>", "exec"), namespace)
+        read = namespace["preparation_manager_outcome"]
+        unit = "arthexis-store-preparation.service"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            revision = "a" * 40
+            record = root / (revision + "-fixture")
+            record.mkdir(mode=0o700)
+            receipt = record / "rolled-back.json"
+            receipt.write_text("{}")
+            receipt.chmod(0o600)
+            events = [{"_PID": "77", "UNIT": unit, "MESSAGE": unit + ": Deactivated successfully."},
+                      {"_PID": "1", "UNIT": unit, "MESSAGE": "private fixture"}]
+            def observed():
+                output = "\n".join(json.dumps(e) for e in events)
+                with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout=output)):
+                    return read(root, revision, root_uid=os.getuid())
+            assert observed() == "no_terminal_event"
+            events.append({"_PID": "1", "UNIT": unit, "MESSAGE": unit + ": Deactivated successfully."})
+            assert observed() == "successful_exit"
+            events.append({"_PID": "1", "UNIT": unit, "UNIT_RESULT": "oom-kill"})
+            assert observed() == "failed"
 
     def test_only_exact_private_fixed_record_is_returned(self):
         with tempfile.TemporaryDirectory() as work:
