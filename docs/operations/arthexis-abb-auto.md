@@ -187,3 +187,26 @@ ARTHEXIS_INTERCALLER_ACCEPTED with both repository revisions. Confirm
 the public homepage and /1967, then run a real example on /intercal and
 /uranus in Chromium. A green local route probe alone cannot certify
 browser execution or the external proxy.
+
+## 4.0 transition candidate (arthexis/arthexis#983 and #992)
+
+The existing manual workflow, pin, broker and systemd recipe supply the
+activation request. There is no new dispatch input. A 4.x target with a
+generation 2 before-image automatically enters the offline preparation
+command from arthexis/arthexis#997. The child runs as the application user
+with an isolated input and output mount, no runtime environment files or
+network. The controller binds the receipt and all four evidence files,
+checks the original again and installs a separate copy. Fresh and generation
+4 targets use ordinary migrations. The legacy recipe remains for 2.x.
+
+The private installation reservation is /var/lib/arthexis-backups/transition-v4.
+Do not remove it to retry an interrupted operation. Preserve the before-image,
+activation journal, manifest and broker receipt for explicit reconciliation.
+Before service startup the previous release can be restored under the fence.
+After startup might have admitted a write, preserve both stores and recover
+forward. Never feed a failed or uncertain request back into automatic import.
+
+Do not dispatch this candidate until independent service/cgroup evidence,
+systemd mount isolation, the publications registration and access handoff,
+and pre/post-start recovery have passed the #983 acceptance review. Legacy
+manifest cleanup must not withdraw a provider during that handoff.
