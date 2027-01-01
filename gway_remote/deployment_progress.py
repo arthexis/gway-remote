@@ -5,6 +5,7 @@ import re
 import subprocess
 
 from .reconcile import TARGETS
+from .deployment_source import repository_name as _repository
 
 _NAMES = {"lcd_sound": "gway-lcd-sound", "agentops": "gway-agent-ops",
           "ocpp_reports": "ocpp-reports", "ocpp_csms": "ocpp-csms",
@@ -124,15 +125,6 @@ def _launcher_uid(value):
     # A numeric effective identity of the local launcher, not an OAuth subject
     # or an assertion about privilege changes inside the product installer.
     return value if type(value) is int and 0 <= value < 2**32 - 1 else None
-
-
-def _repository(value):
-    # GitHub owner/name metadata only: never a URL, path or executable.
-    if (type(value) is str and len(value) <= 140
-            and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_.-]{1,100}", value)
-            and value.split("/", 1)[1] not in (".", "..")):
-        return value.lower()
-    return None
 
 
 def progress(application, revision, receipt, *, code=None, synchronous=False,
