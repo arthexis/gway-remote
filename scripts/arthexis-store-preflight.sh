@@ -22,7 +22,7 @@ print("ABB_STORE", "bytes", info.st_size, "private", not bool(info.st_mode & 0o0
 METADATA
 # Fixed state and identity checks only. Never print a manifest or service logs.
 sudo -n /usr/bin/python3 -I -B - <<'STATUS'
-import json, os, pathlib, pwd, re, stat, subprocess
+import hashlib, json, os, pathlib, pwd, re, sqlite3, stat, subprocess
 from pathlib import Path
 
 def read_diagnostic(path, *, owner=0):
@@ -103,6 +103,79 @@ def transition_milestones(root, *, root_uid, app_uid):
         return {"state": "unavailable"}
 
 
+def prepared_evidence(root, revision, *, root_uid, app_uid):
+    """Compare private fixed evidence and read only SQLite integrity/generation."""
+    milestones = transition_milestones(root, root_uid=root_uid, app_uid=app_uid)
+    if milestones.get("prepared_receipt") is not True:
+        return {"state": "not_prepared"}
+
+    def regular(path, uid, limit):
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != uid or info.st_mode & 0o077
+                or info.st_nlink != 1 or not 0 < info.st_size <= limit):
+            raise ValueError("unsafe private evidence")
+        return path
+
+    def private_dir(path, uid):
+        info = path.lstat()
+        return stat.S_ISDIR(info.st_mode) and info.st_uid == uid and not info.st_mode & 0o077
+
+    def digest(path, uid):
+        with regular(path, uid, 1024**3).open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
+    def record(path, uid):
+        return json.loads(regular(path, uid, 65536).read_bytes())
+
+    try:
+        work = root / "transition-v4/custody/pre-4.0"
+        verified = work / "verified"
+        before = digest(root / "transition-v4/before.sqlite", app_uid)
+        receipt = record(work / "prepared.json", app_uid)
+        files = ("candidate.sqlite", "manifest.json", "archive.sqlite", "private-report.json")
+        hashes = {name: digest(verified / name, app_uid) for name in files}
+        manifest = record(verified / "manifest.json", app_uid)
+        result = {"state": "observed", "receipt_matches": receipt == {"before": before, "verified": hashes},
+                  "archive_matches": manifest["snapshot_sha256"] == hashes["archive.sqlite"],
+                  "inventory_ok": manifest["integrity"] == "ok" and manifest["foreign_key_errors"] == 0}
+        candidate = verified / "candidate.sqlite"
+        if any(os.path.lexists(str(candidate) + suffix) for suffix in ("-wal", "-shm", "-journal")):
+            result["candidate_check"] = "sidecars"
+        else:
+            db = None
+            try:
+                db = sqlite3.connect(candidate.as_uri() + "?mode=ro&immutable=1", uri=True)
+                db.execute("PRAGMA query_only=ON")
+                result["candidate_check"] = ("ok" if db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+                                             and db.execute("SELECT generation FROM base_schemageneration").fetchall() == [(4,)]
+                                             else "invalid")
+            except sqlite3.Error:
+                result["candidate_check"] = "sqlite_error"
+            finally:
+                if db is not None:
+                    db.close()
+        if not re.fullmatch("[a-f0-9]{40}", revision):
+            raise ValueError("invalid revision")
+        records = [p for p in root.glob(revision + "-*")
+                   if private_dir(p, root_uid) and os.path.lexists(p / "rolled-back.json")]
+        if len(records) != 1:
+            result["rollback_image"] = "unavailable"
+            return result
+        prior = records[0]
+        regular(prior / "rolled-back.json", root_uid, 65536)
+        result["snapshot_matches"] = digest(prior / "before.sqlite3", root_uid) == before
+        failed = prior / "db.sqlite3"
+        if os.path.lexists(failed):
+            failed_hash = digest(failed, app_uid)
+            result["rollback_image"] = ("candidate" if failed_hash == hashes["candidate.sqlite"]
+                                        else "before" if failed_hash == before else "other")
+        else:
+            result["rollback_image"] = "absent"
+        return result
+    except (OSError, ValueError, KeyError, TypeError):
+        return {"state": "unavailable"}
+
+
 root = Path("/opt/arthexis")
 diagnostic = read_diagnostic(root / ".activation-diagnostic.json")
 if isinstance(diagnostic, tuple):
@@ -131,6 +204,9 @@ print("ABB_TRANSITION", json.dumps(transition_milestones(
 pins = json.loads(Path("/etc/gway-remote/abb-deployments.json").read_bytes())["applications"]
 declared = pins["arthexis"]
 assert re.fullmatch("[0-9a-f]{40}", declared)
+print("ABB_PREPARED_EVIDENCE", json.dumps(prepared_evidence(
+    Path("/var/lib/arthexis-backups"), declared, root_uid=0,
+    app_uid=pwd.getpwnam("arthexis").pw_uid), sort_keys=True, separators=(",", ":")))
 release = root / "releases" / declared
 records = list(Path("/var/lib/arthexis-backups").glob(declared + "-*"))
 print("ABB_STAGING", "complete", (release / ".complete").is_file(),

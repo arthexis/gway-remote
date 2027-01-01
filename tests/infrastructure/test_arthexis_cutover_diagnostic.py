@@ -1,5 +1,7 @@
 """Read-only cutover receipt checks using synthetic files, never the ABB host."""
 import ast
+import hashlib
+import sqlite3
 import json
 import os
 from pathlib import Path
@@ -58,6 +60,65 @@ class DiagnosticTest(unittest.TestCase):
             (verified / "candidate.sqlite").unlink()
             verified.chmod(0o755)
             assert observe() == {"state": "unavailable"}
+
+    def test_prepared_evidence_compares_only_fixed_metadata(self):
+        source = (ROOT / "scripts/arthexis-store-preflight.sh").read_text()
+        status = source.split("<<'STATUS'\n", 1)[1].rsplit("\nSTATUS", 1)[0]
+        parsed = ast.parse(status)
+        functions = [node for node in parsed.body if isinstance(node, ast.FunctionDef)
+                     and node.name in ("transition_milestones", "prepared_evidence")]
+        namespace = dict(stat=stat, os=os, re=re, json=json, hashlib=hashlib, sqlite3=sqlite3)
+        exec(compile(ast.Module(body=functions, type_ignores=[]), "<evidence>", "exec"), namespace)
+        read = namespace["prepared_evidence"]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            revision = "a" * 40
+            uid = os.getuid()
+            def observe():
+                return read(root, revision, root_uid=uid, app_uid=uid)
+            assert observe() == {"state": "not_prepared"}
+            attempt = root / "transition-v4"
+            work = attempt / "custody/pre-4.0"
+            verified = work / "verified"
+            prior = root / (revision + "-fixture")
+            for path in (attempt, attempt / "custody", work, verified, prior):
+                path.mkdir(mode=0o700)
+            def write(path, content):
+                path.write_text(content)
+                path.chmod(0o600)
+            def digest(path):
+                return hashlib.sha256(path.read_bytes()).hexdigest()
+            before = attempt / "before.sqlite"
+            write(before, "before")
+            write(prior / "before.sqlite3", "before")
+            write(prior / "rolled-back.json", "{}")
+            write(verified / "archive.sqlite", "archive")
+            write(verified / "private-report.json", "private sentinel")
+            write(verified / "manifest.json", json.dumps({
+                "snapshot_sha256": digest(verified / "archive.sqlite"),
+                "integrity": "ok", "foreign_key_errors": 0,
+            }))
+            candidate = verified / "candidate.sqlite"
+            with sqlite3.connect(candidate) as db:
+                db.execute("CREATE TABLE base_schemageneration(generation INTEGER)")
+                db.execute("INSERT INTO base_schemageneration VALUES(4)")
+            candidate.chmod(0o600)
+            hashes = {p.name: digest(p) for p in verified.iterdir()}
+            write(work / "prepared.json", json.dumps({"before": digest(before), "verified": hashes}))
+            expected = {"state": "observed", "receipt_matches": True, "archive_matches": True,
+                        "inventory_ok": True, "candidate_check": "ok", "snapshot_matches": True,
+                        "rollback_image": "absent"}
+            assert observe() == expected
+            failed = prior / "db.sqlite3"
+            failed.write_bytes(candidate.read_bytes())
+            failed.chmod(0o600)
+            assert observe() == {**expected, "rollback_image": "candidate"}
+            write(verified / "private-report.json", "mismatch")
+            assert observe()["receipt_matches"] is False
+            assert "private sentinel" not in json.dumps(observe())
+            candidate.unlink()
+            candidate.symlink_to(before)
+            assert observe() == {"state": "not_prepared"}
 
     def test_only_exact_private_fixed_record_is_returned(self):
         with tempfile.TemporaryDirectory() as work:
