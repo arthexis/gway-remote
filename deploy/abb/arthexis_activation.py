@@ -1,5 +1,6 @@
 """Opt-in adapter for one trusted Arthexis activation. No service or dispatch."""
 from contextlib import contextmanager, ExitStack
+from dataclasses import replace
 import fcntl
 import os
 import secrets
@@ -119,6 +120,30 @@ def borrow(channel, *, pid, uid, request_id, role):
         yield descriptors[0]
 
 
+@contextmanager
+def continuous(evidence, root, vault, jobs, owner_fds):
+    """Retain both open descriptions until cleanup, finish and readback are complete."""
+    require(len(owner_fds) == 2 and not evidence.retained)
+    with ExitStack() as stack:
+        held = []
+        probes = []
+        names = ("arthexis-main-reconcile.lock", "ocpp-abb-1-deploy.lock")
+        for name, fd in zip(names, owner_fds, strict=True):
+            probe = stack.enter_context(content.opened(evidence.locks, name,
+                                                       evidence.operator_uid, private=True))
+            duplicate = os.dup(fd)
+            stack.callback(os.close, duplicate)
+            held.append(duplicate)
+            probes.append((probe, duplicate))
+        content.verify_owners(probes)
+        session = Activation(replace(evidence, retained=tuple(held)), root, vault, jobs)
+        try:
+            yield session
+            content.verify_owners(probes)
+        finally:
+            session._phase = "quarantined"
+
+
 class Activation:
     """The same trusted owner must span the worker and post-cleanup phases."""
 
@@ -159,6 +184,9 @@ class Activation:
     def new_release(self, *, owner_fds=None):
         """Acquire the owner locks or verify both borrowed open file descriptions."""
         require(self._phase == "new")
+        if self._e.retained:
+            require(owner_fds is None)
+            owner_fds = self._e.retained
         self._phase = "quarantined"
         self._validate()
         with ExitStack() as stack:
@@ -167,14 +195,7 @@ class Activation:
             borrowed = []
 
             def verify():
-                for probe, held in borrowed:
-                    require(os.path.samestat(os.fstat(probe), os.fstat(held)))
-                    try:
-                        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    except BlockingIOError:
-                        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    else:
-                        raise ValueError("owner lock was not held")
+                content.verify_owners(borrowed)
 
             for index, name in enumerate(names):
                 fd = stack.enter_context(content.opened(self._e.locks, name,
