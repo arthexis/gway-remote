@@ -118,6 +118,25 @@ class InstalledContentTests(unittest.TestCase):
             self.assertEqual(self.e.observe(self.witness), "match")
         self.assertEqual(snapshot(), original)
 
+    def test_launcher_uid_is_sealed_as_optional_receipt_evidence(self):
+        self.capture()
+        self.finish(launcher_uid=os.geteuid())
+        witness = self.e.finalize()
+        self.assertEqual(self.e.observe(witness), "match")
+
+    def test_only_bounded_optional_uid_is_accepted(self):
+        self.capture()
+        self.finish()
+        valid = json.loads(self.request.read_bytes())
+        self.module.terminal(valid)
+        for uid in (True, -1, 2**32 - 1, "1000", None):
+            with self.subTest(uid=uid), self.assertRaises(ValueError):
+                self.module.terminal(dict(valid, launcher_uid=uid))
+        with self.assertRaises(ValueError):
+            self.module.terminal(dict(valid, launcher_uid=os.geteuid(), unexpected=True))
+        with self.assertRaises(ValueError):
+            self.module.terminal(dict(valid, launcher_uid=os.geteuid(), cleanup_verified=False))
+
     def test_corruption_with_intact_marker_and_success(self):
         self.seal()
         for path in (self.bridge, self.dependency):
