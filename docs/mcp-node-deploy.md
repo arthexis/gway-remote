@@ -226,7 +226,8 @@ checks. Only an owned, correlated status may report an absent node receipt.
 An inaccessible Watchtower ID is still denied.
 
 The additive progress object accompanies the legacy status/result. It reports
-repository (null for unmapped providers), authorized_revision, installed_revision,
+repository (null for unmapped providers), authorized_revision, selected_revision,
+installed_revision, installed_revision_precision, revision_match, launcher_uid,
 health, phase, outcome, reason, next_action, retry_eligible, mutated, timestamps
 and elapsed_ms. Times are UTC observations on one host. Elapsed time covers
 receipt creation through terminal publication, including cleanup and any delay
@@ -246,7 +247,16 @@ installer-internal step is inferred.
 
 The durable state succeeded still denotes runner exit zero. Use progress.outcome
 for verification. A short release prefix, missing probe, moving pointer or
-legacy receipt cannot verify an exact SHA. Health is a snapshot at observed_at,
+legacy receipt cannot verify an exact SHA. The selected revision is the resolved
+full SHA; a blocked workflow may still identify it without acquiring authorization
+(the legacy authorized_revision remains null). Observed revision precision is
+full, prefix, development or unknown; revision_match is exact, prefix_only,
+mismatch or unknown, and never substitutes for the independent health/cleanup
+verification. The launcher_uid is the effective local numeric UID at the
+installer invocation boundary, not a claim about subprocess privilege changes.
+Prior receipts without this observation retain null; no account is inferred
+from the current node or transport. These additive fields neither change
+admission nor authorize another repository or revision (#1396). Health is a snapshot at observed_at,
 not a live guarantee. For on-demand tools the probe checks executable readiness.
 A changed active pointer proves a mutation. Equal pointers cannot rule out
 other writes, so mutated remains null in that case. False means the installer

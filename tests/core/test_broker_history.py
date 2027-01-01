@@ -55,6 +55,19 @@ class Archive(unittest.TestCase):
                           state_dir=self.state, resolve=resolve, spawn=self.fail)
         self.assertEqual(result, self.row)
 
+    def test_launcher_identity_survives_archive(self):
+        row = dict(self.row, launcher_uid=1000)
+        b._write_receipt(self.path, row)
+        pin = self.apply()["consent_sha256"]
+        self.assertEqual(self.apply(pin)["status"], "archived")
+        self.assertEqual(b.request_status("agentops", self.rid, state_dir=self.state,
+                                          resolve=lambda _: DECL), row)
+
+    def test_invalid_launcher_identity_cannot_be_archived(self):
+        for uid in (True, -1, "private", 2**32):
+            b._write_receipt(self.path, dict(self.row, launcher_uid=uid))
+            self.assertFalse(self.apply()["eligible"])
+
     def test_denials_leave_receipt_intact(self):
         with self.assertRaises(ValueError):
             self.apply("c"*64)

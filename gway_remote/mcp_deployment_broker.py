@@ -209,6 +209,8 @@ def _finalize_pending(state_dir, application=None):
                 "finished_at": datetime.now(timezone.utc).isoformat()}
     if "outcome_at" in pending:
         terminal["outcome_at"] = pending["outcome_at"]
+    if evidence._launcher_uid(pending.get("launcher_uid")) is not None:
+        terminal["launcher_uid"] = pending["launcher_uid"]
     if receipt.get("cleanup_verified"):
         if any(receipt.get(k) != v for k, v in outcome.items()):
             raise ValueError("conflicting terminal deployment receipt")
@@ -406,7 +408,7 @@ def run(application, *, request_id=None, state_dir=STATE_DIR, resolve=resolve_de
         if _checkout_chain(checkout) != chain:
             raise PermissionError("deployment checkout changed before invocation")
         before = evidence.installed(application)
-        pending.update(activation_at=evidence.stamp(), phase="activating")
+        pending.update(activation_at=evidence.stamp(), phase="activating", launcher_uid=os.geteuid())
         _write_receipt(_pending_path(state_dir, application), pending)
         started = time.monotonic()
         try:
@@ -492,6 +494,8 @@ def request_status(application, request_id, *, state_dir=STATE_DIR,
                 "phase": "verifying" if "outcome" in pending else pending.get("phase"),
                 "activation_at": pending.get("activation_at"),
                 "verification_at": pending.get("verification_at"), "mutated": None,
+                **({"launcher_uid": pending["launcher_uid"]}
+                   if evidence._launcher_uid(pending.get("launcher_uid")) is not None else {}),
                 **({"reason": pending["outcome"]["reason"]}
                    if pending.get("outcome", {}).get("reason") else {})}
     # A running receipt is historical state. The worker holds its dedicated

@@ -115,7 +115,19 @@ def _time(value):
             pass
 
 
-def progress(application, revision, receipt, *, code=None, synchronous=False):
+def _full_revision(value):
+    value = _revision(value)
+    return value if value and len(value) == 40 else None
+
+
+def _launcher_uid(value):
+    # A numeric effective identity of the local launcher, not an OAuth subject
+    # or an assertion about privilege changes inside the product installer.
+    return value if type(value) is int and 0 <= value < 2**32 - 1 else None
+
+
+def progress(application, revision, receipt, *, code=None, synchronous=False,
+             selected_revision=None):
     """Project only correlated receipts. Legacy runner success alone is unverified."""
     state = receipt.get("state")
     phase = receipt.get("phase")
@@ -138,6 +150,14 @@ def progress(application, revision, receipt, *, code=None, synchronous=False):
     end = times.get("finished_at")
     observed = times.get("observed_at")
     actual = _revision(receipt.get("installed_revision"))
+    selected = _full_revision(selected_revision if selected_revision is not None else revision)
+    precision = ("full" if actual and len(actual) == 40 else
+                 "prefix" if actual and len(actual) == 12 else
+                 "development" if actual else "unknown")
+    match = ("unknown" if not selected or not actual else
+             "exact" if selected == actual else
+             "prefix_only" if precision == "prefix" and selected.startswith(actual)
+             else "mismatch")
     health = receipt.get("health")
     if type(health) is not bool:
         health = None
@@ -196,7 +216,9 @@ def progress(application, revision, receipt, *, code=None, synchronous=False):
         if delta >= 0:
             elapsed = int(delta * 1000)
     return {"repository": _REPOS.get(_NAMES.get(application, application)),
-            "authorized_revision": revision, "installed_revision": actual,
+            "authorized_revision": revision, "selected_revision": selected,
+            "installed_revision": actual, "installed_revision_precision": precision,
+            "revision_match": match, "launcher_uid": _launcher_uid(receipt.get("launcher_uid")),
             "health": health, "phase": phase, "outcome": result,
             "reason": reason, "next_action": action, "mutated": mutated,
             "retry_eligible": result == "deferred" and mutated is False,
@@ -223,6 +245,9 @@ def public_receipt(receipt):
             result[key] = receipt[key]
     if "exit_code" in receipt and type(receipt["exit_code"]) in (int, type(None)):
         result["exit_code"] = receipt["exit_code"]
+    uid = _launcher_uid(receipt.get("launcher_uid"))
+    if uid is not None:
+        result["launcher_uid"] = uid
     if receipt.get("recorded_state") in ("accepted", "running"):
         result["recorded_state"] = receipt["recorded_state"]
     if re.fullmatch("[0-9a-f]{64}", str(receipt.get("declaration_sha256"))):
@@ -232,10 +257,11 @@ def public_receipt(receipt):
     return result
 
 
-def batch_progress(name, sha, started, status, observed=None, *, reason=None):
+def batch_progress(name, sha, started, status, observed=None, *, reason=None, launcher_uid=None):
     """The synchronous appliance workflow uses its own run identity and owner lock."""
     run_id = os.environ.get("GITHUB_RUN_ID", "")
     record = {"started_at": started, "finished_at": stamp(), **(observed or {})}
+    record["launcher_uid"] = launcher_uid if status != "blocked" else None
     if status == "blocked":
         record.update(state="rejected", phase="preflight", reason=reason or "preflight", mutated=False)
     elif status == "failed":
@@ -250,4 +276,5 @@ def batch_progress(name, sha, started, status, observed=None, *, reason=None):
     return {"node": "gway-001", "workflow_attempt": attempt if re.fullmatch(
         r"[1-9][0-9]{0,9}", attempt) else None, "workflow_run_id": run_id if re.fullmatch(
         r"[1-9][0-9]{0,19}", run_id) else None,
-        **progress(name, sha if status != "blocked" else None, record, synchronous=True)}
+        **progress(name, sha if status != "blocked" else None, record, synchronous=True,
+                   selected_revision=sha)}
