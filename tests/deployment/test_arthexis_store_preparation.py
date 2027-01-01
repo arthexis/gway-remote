@@ -103,6 +103,14 @@ class Preparation(unittest.TestCase):
         self.runner.assert_not_called()
         self.assertEqual(self.db.read_bytes(), self.before)
 
+    def test_active_socket_leaves_web_and_mail_running(self):
+        with patch.object(app.subprocess, "check_output", return_value="arthexis-drive.socket") as check:
+            with self.assertRaisesRegex(RuntimeError, "not quiescent"):
+                app.activate(REV)
+        self.assertNotIn(app.SERVICE, check.call_args.args[0])
+        app.run.assert_not_called()
+        self.assertFalse((app.ROOT / ".activation-pending").exists())
+
     def test_changed_source_never_overwritten(self):
         def drift(*args):
             prepare(*args)

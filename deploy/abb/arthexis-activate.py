@@ -201,12 +201,12 @@ def fingerprint(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def require_stopped_writers():
+def require_stopped_writers(*, providers_only=False):
+    managed = [] if providers_only else [SERVICE, "arthexis-mail.timer", "arthexis-mail.service"]
     # Independent observations are still required by the native lifecycle.
     units = subprocess.check_output([
         "systemctl", "list-units", "--no-legend", "--plain", "--no-pager",
-        "--state=active,activating,deactivating,reloading", SERVICE,
-        "arthexis-mail.timer", "arthexis-mail.service",
+        "--state=active,activating,deactivating,reloading", *managed,
         "arthexis-drive.socket", "arthexis-drive@*.service",
         "arthexis-publications.socket", "arthexis-publications@*.service",
     ], text=True, timeout=10)
@@ -306,9 +306,13 @@ def activate(revision):
     if (target.parent / ".complete").read_text().strip() != revision:
         raise RuntimeError("incomplete release")
     pointer = ROOT / "current"
+    old = os.readlink(pointer) if pointer.is_symlink() else None
+    presentation = presentation_release(target)
+    if presentation and old != str(target):
+        # Refuse an unfenced provider before touching assets, journal or services.
+        require_stopped_writers(providers_only=True)
     if (ROOT / ".managed-ingress").is_file():
         prepare_assets(target)
-    old = os.readlink(pointer) if pointer.is_symlink() else None
     if old == str(target):
         run("systemctl", "daemon-reload")
         run("systemctl", "start", SERVICE)
@@ -336,7 +340,6 @@ def activate(revision):
     run("systemctl", "stop", SERVICE)
     evidence = Path(tempfile.mkdtemp(prefix=revision + "-", dir=BACKUPS))
     snapshot = evidence / "before.sqlite3" if old else None
-    presentation = presentation_release(target)
     if presentation:
         require_stopped_writers()
     original = fingerprint(DB) if presentation and snapshot else None
