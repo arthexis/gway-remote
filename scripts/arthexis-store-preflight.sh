@@ -22,10 +22,51 @@ print("ABB_STORE", "bytes", info.st_size, "private", not bool(info.st_mode & 0o0
 METADATA
 # Fixed state and identity checks only. Never print a manifest or service logs.
 sudo -n /usr/bin/python3 -I -B - <<'STATUS'
-import json, os, pathlib, re, subprocess
+import json, os, pathlib, re, stat, subprocess
 from pathlib import Path
 
+def read_diagnostic(path, *, owner=0):
+    # The application records only fixed, non-secret reason codes. Refuse
+    # redirected, oversized or non-private receipts; never print raw content.
+    codes = {"writer_units_active", "service_account_process_present",
+             "cgroup_v2_unavailable", "writer_observation_changed",
+             "writer_observation_unavailable", "writer_cgroup_populated",
+             "store_sidecar_present", "store_file_identity",
+             "store_owner_or_mode", "store_size_unsupported",
+             "store_space_insufficient", "store_journal_mode",
+             "store_header_format", "activation_failed"}
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return "unavailable"
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 4096):
+            return "unavailable"
+        raw = os.read(fd, 4097)
+        if len(raw) > 4096:
+            return "unavailable"
+        record = json.loads(raw)
+        if (not isinstance(record, dict) or set(record) != {"schema", "revision", "reason"}
+                or record["schema"] != 1 or not isinstance(record["revision"], str)
+                or not re.fullmatch("[a-f0-9]{40}", record["revision"])
+                or not isinstance(record["reason"], str) or record["reason"] not in codes):
+            return "unavailable"
+        return record["revision"], record["reason"]
+    except (OSError, ValueError, UnicodeError):
+        return "unavailable"
+    finally:
+        os.close(fd)
+
 root = Path("/opt/arthexis")
+diagnostic = read_diagnostic(root / ".activation-diagnostic.json")
+if isinstance(diagnostic, tuple):
+    print("ABB_FAILURE", *diagnostic)
+elif diagnostic is not None:
+    print("ABB_FAILURE unavailable")
 active = (root / "current").resolve(strict=True)
 revision = active.parent.name
 assert re.fullmatch("[0-9a-f]{40}", revision)

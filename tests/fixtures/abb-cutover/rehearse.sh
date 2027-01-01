@@ -22,7 +22,13 @@ for rev in "$old" "$new"; do
 done
 mkdir -p "$src/bundle/application"
 echo "$new" >"$src/bundle/revision"
-"$src/.venv/bin/python" -m pip download -q --isolated --only-binary=:all: --require-hashes -r "$src/deployment/production/application.lock" --dest "$src/bundle/application"
+if [[ -f "$src/bootstrap/prepare-production-bundle.sh" ]]; then
+    controller_root=$(mktemp -d)
+    /bin/bash "$src/bootstrap/prepare-production-bundle.sh" "$src/.venv/bin/python" "$controller_root/source"
+    rm -rf -- "$controller_root"
+else
+    "$src/.venv/bin/python" -m pip download -q --isolated --only-binary=:all: --require-hashes -r "$src/deployment/production/application.lock" --dest "$src/bundle/application"
+fi
 touch /opt/arthexis/.managed-ingress
 ln -s /opt/arthexis/releases/$old/source /opt/arthexis/current
 cp deploy/abb/arthexis-drive.socket deploy/abb/arthexis-drive@.service "$src"/ansible/assets/systemd/arthexis-mail.* /etc/systemd/system/
