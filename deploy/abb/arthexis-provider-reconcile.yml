@@ -51,4 +51,11 @@
           - "{{ playbook_dir }}/arthexis-activate.py"
       changed_when: false
     - name: Reconcile only the verified provider manifest
-      ansible.builtin.include_tasks: arthexis-drive.yml
+      ansible.builtin.stat:
+        path: "{{ source }}/scripts/publications-provider-bridge.py"
+      register: publications_bridge
+    - ansible.builtin.include_tasks: arthexis-drive.yml
+      when: not publications_bridge.stat.exists
+    - ansible.builtin.command:
+        argv: [/usr/bin/python3, "{{ playbook_dir }}/arthexis-activate.py", "{{ arthexis_revision }}", --provider-only]
+      when: publications_bridge.stat.exists
