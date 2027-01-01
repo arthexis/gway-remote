@@ -403,7 +403,6 @@ def activate(revision):
 
 MANIFEST = Path("/etc/gway-mcp-providers/arthexis.json")
 PUBLIC = "arthexis-publications.socket"
-DRIVE = "arthexis-drive.socket"
 
 
 def atomic_file(path, data):
@@ -458,90 +457,6 @@ def publish(source):
         raise RuntimeError("provider readback failed")
 
 
-def inspect_store():
-    import pwd
-    info = DB.lstat()
-    if (not DB.is_file() or DB.is_symlink() or info.st_nlink != 1
-            or info.st_uid != pwd.getpwnam("arthexis").pw_uid or info.st_mode & 0o077
-            or not 512 <= info.st_size <= 1024**3 or shutil.disk_usage(DATA).free < 8 * info.st_size):
-        raise RuntimeError("store prerequisites unavailable")
-    if any(os.path.lexists(str(DB) + suffix) for suffix in ("-wal", "-shm", "-journal")):
-        raise RuntimeError("standalone database required")
-    with closing(sqlite3.connect(DB.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
-        if db.execute("PRAGMA journal_mode").fetchone() != ("delete",):
-            raise RuntimeError("unexpected journal mode")
-    with DB.open("rb") as stream:
-        if stream.read(20)[18:] != b"\x01\x01":
-            raise RuntimeError("unexpected database format")
-    return info.st_dev, info.st_ino
-
-
-def enabled(unit, verb):
-    result = subprocess.run(["systemctl", verb, unit], capture_output=True, text=True, timeout=10)
-    if result.stdout.strip() not in ("enabled", "disabled", "active", "inactive"):
-        raise RuntimeError("ambiguous service state")
-    return result.returncode == 0
-
-
-def handoff(revision):
-    target = ROOT / "releases" / revision / "source"
-    if not presentation_release(target):
-        return activate(revision)
-    pointer = ROOT / "current"
-    old = pointer.resolve(strict=True) if pointer.is_symlink() else None
-    registration(target)
-    if old == target:
-        return publish(target)
-    if old:
-        identity = inspect_store()
-        previous = PUBLIC if presentation_release(old) else DRIVE
-        if (MANIFEST.is_symlink() or MANIFEST.stat().st_uid or MANIFEST.stat().st_mode & 0o022
-                or json.loads(MANIFEST.read_bytes()) != registration(old)):
-            raise RuntimeError("prior provider mismatch")
-        ready(old)
-        active = enabled(previous, "is-active")
-        timer = enabled("arthexis-mail.timer", "is-active")
-        timer_enabled = enabled("arthexis-mail.timer", "is-enabled")
-    for name in (PUBLIC, "arthexis-publications@.service"):
-        unit = target / "ansible/assets/systemd" / name
-        if unit.is_symlink() or not unit.is_file() or unit.stat().st_uid or unit.stat().st_mode & 0o022:
-            raise RuntimeError("untrusted unit")
-        atomic_file(Path("/etc/systemd/system") / name, unit.read_bytes())
-    run("systemctl", "daemon-reload")
-    try:
-        if old:
-            if active:
-                run("systemctl", "stop", previous)
-            for _ in range(30):
-                try:
-                    require_stopped_writers(providers_only=True)
-                    break
-                except RuntimeError:
-                    time.sleep(1)
-            require_stopped_writers(providers_only=True)
-            if inspect_store() != identity:
-                raise RuntimeError("store changed during drain")
-        activate(revision)
-    except Exception:
-        if old and not os.path.lexists(ROOT / ".activation-pending") and pointer.resolve() == old:
-            ready(old)
-            if active:
-                run("systemctl", "start", previous)
-            run("systemctl", "enable" if timer_enabled else "disable", "arthexis-mail.timer")
-            run("systemctl", "start" if timer else "stop", "arthexis-mail.timer")
-            if json.loads(MANIFEST.read_bytes()) != registration(old):
-                raise RuntimeError("rollback provider mismatch")
-        raise
-    # Once the web service has started, never restore over possible new writes.
-    run("systemctl", "enable", "--now", PUBLIC)
-    publish(target)
-    if old and previous == DRIVE:
-        run("systemctl", "disable", DRIVE)
-    if old:
-        run("systemctl", "enable" if timer_enabled else "disable", "arthexis-mail.timer")
-        run("systemctl", "start" if timer else "stop", "arthexis-mail.timer")
-
-
 def main():
     provider_only = len(sys.argv) == 3 and sys.argv[2] == "--provider-only"
     if ((len(sys.argv) != 2 and not provider_only) or os.geteuid() != 0 or socket.gethostname() != "ocpp-abb-1"
@@ -556,7 +471,7 @@ def main():
         if provider_only:
             publish(ROOT / "releases" / sys.argv[1] / "source")
         else:
-            handoff(sys.argv[1])
+            activate(sys.argv[1])
     finally:
         os.close(fd)
 
