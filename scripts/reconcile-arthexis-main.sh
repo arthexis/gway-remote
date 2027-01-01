@@ -126,6 +126,9 @@ PROVIDER
 import json, pathlib, stat, sys
 target = sys.argv[1]
 bridge = "/opt/arthexis/releases/" + target + "/source/scripts/drive-provider-bridge.py"
+publication = bridge.replace("/drive-provider-", "/publications-provider-")
+if pathlib.Path(publication).is_file():
+    bridge = publication
 expected = {"source_id": "arthexis", "revision": target, "executable": bridge, "argv": [bridge]}
 manifest = pathlib.Path("/etc/gway-mcp-providers/arthexis.json")
 info = manifest.lstat()
@@ -142,6 +145,9 @@ if [[ "$active" == "/opt/arthexis/releases/$target/source" ]]; then
 import json, pathlib, stat, sys
 target = sys.argv[1]
 bridge = "/opt/arthexis/releases/" + target + "/source/scripts/drive-provider-bridge.py"
+publication = bridge.replace("/drive-provider-", "/publications-provider-")
+if pathlib.Path(publication).is_file():
+    bridge = publication
 manifest = pathlib.Path("/etc/gway-mcp-providers/arthexis.json")
 if pathlib.Path(bridge).is_file():
     s = manifest.lstat()

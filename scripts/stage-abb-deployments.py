@@ -176,8 +176,7 @@ def stage(pins, *, apply, preserve_reports=False, preserve_arthexis=False, retry
         run("systemctl", "is-active", "--quiet", service + ".service")
     files = SOURCE / "deploy" / "abb"
     template = read_root_file(files / "deploy.sh.in")
-    assets = {} if preserve_arthexis else {name: read_root_file(files / name) for name in ("arthexis.yml", "arthexis-activate.py",
-                 "arthexis-drive.yml", "arthexis-drive.socket", "arthexis-drive@.service")}
+    assets = {} if preserve_arthexis else {name: read_root_file(files / name) for name in ("arthexis-acquire.sh",)}
     desired = (json.dumps({"schema": 1, "applications": pins}, sort_keys=True) + "\n").encode()
     if retry_failed_request is not None:
         checkout = ROOT / "arthexis" / pins["arthexis"]
@@ -185,9 +184,8 @@ def stage(pins, *, apply, preserve_reports=False, preserve_arthexis=False, retry
         if read_root_file(checkout / "deploy.sh", 0o755) != rendered(template, "arthexis", pins["arthexis"]):
             raise RuntimeError("retry runner changed; separate review required")
         for name, content in assets.items():
-            if name != "arthexis.yml" and read_root_file(checkout / name, 0o644) != content:
+            if read_root_file(checkout / name, 0o644) != content:
                 raise RuntimeError("retry asset changed; separate review required")
-        read_root_file(checkout / "arthexis.yml", 0o644)
     if not apply:
         return {"status": "planned", "applications": pins}
     require_dir(ROOT.parent)
@@ -205,10 +203,7 @@ def stage(pins, *, apply, preserve_reports=False, preserve_arthexis=False, retry
         atomic(checkout / "deploy.sh", rendered(template, app, pin), 0o755)
         if app == "arthexis":
             for name, content in assets.items():
-                if retry_failed_request is not None and name == "arthexis.yml":
-                    replace_failed_playbook(checkout, content, retry_failed_request)
-                else:
-                    atomic(checkout / name, content, 0o644)
+                atomic(checkout / name, content, 0o644)
     # Publish last, after both complete immutable recipes exist.
     atomic(POLICY, desired, 0o644, replace=True)
     return {"status": "staged", "applications": pins}

@@ -42,8 +42,8 @@ if [[ "$application" == ocpp-reports ]]; then
     systemctl is-active --quiet "$svc.service"
   done
 else
-  # Install only through the dedicated, root-owned local Ansible recipe.
+  # Only a root-owned acquisition may invoke the product launcher.
   # No public ingress, TLS, credential or charger configuration is created.
-  sudo -n /usr/bin/systemd-run --quiet --wait --pipe --collect --unit=arthexis-deployment --slice=arthexis.slice -p RuntimeMaxSec=1500 -p TimeoutStopSec=30 -p KillMode=control-group -p MemoryHigh=1200M -p MemoryMax=1600M -p CPUWeight=25 -p IOWeight=25 /usr/bin/ansible-playbook -i localhost, -c local "$here/arthexis.yml" -e "arthexis_revision=$revision"
+  sudo -n /usr/bin/systemd-run --quiet --wait --pipe --collect --unit=arthexis-deployment --slice=arthexis.slice -p RuntimeMaxSec=1500 -p TimeoutStopSec=30 -p KillMode=control-group -p MemoryHigh=1200M -p MemoryMax=1600M -p CPUWeight=25 -p IOWeight=25 /bin/bash "$here/arthexis-acquire.sh" "$revision"
 fi
 printf 'deployment_completed application=%s revision=%s\n' "$application" "$revision"

@@ -126,7 +126,7 @@ def measure(source, uid):
                 remaining -= len(block)
             require(not os.read(fd, 1))
             digest.update(canonical(record + [info.st_size, file_hash.hexdigest()]) + b"\n")
-            if path == BRIDGE:
+            if path in (BRIDGE, "scripts/publications-provider-bridge.py"):
                 bridge = bool(mode & 0o111 and info.st_size)
             if path == ".venv/bin/python":
                 interpreter = bool(mode & 0o111 and info.st_size)

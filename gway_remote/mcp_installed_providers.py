@@ -50,7 +50,9 @@ def _active_arthexis():
     for directory in (source.parent, source, source / "scripts"):
         trusted(directory, modes.S_ISDIR)
     marker = source.parent / ".complete"
-    bridge = source / "scripts/drive-provider-bridge.py"
+    bridge = source / "scripts/publications-provider-bridge.py"
+    if not os.path.lexists(bridge):
+        bridge = source / "scripts/drive-provider-bridge.py"
     if (trusted(marker, modes.S_ISREG).st_size != 41 or marker.read_bytes() != (revision + "\n").encode()
             or not trusted(bridge, modes.S_ISREG).st_mode & 0o111
             or not os.path.samestat(link, pointer.lstat()) or os.path.lexists(pending)):
@@ -90,7 +92,12 @@ def discover_installed_providers(directory=INSTALL_DIR):
                     or not re.fullmatch(r"[0-9a-f]{40}", data["revision"])):
                 raise ValueError("invalid legacy Arthexis manifest")
             bridge = str(ARTHEXIS_ROOT / "releases" / data["revision"] / "source/scripts/drive-provider-bridge.py")
-            if data["executable"] != bridge or data["argv"] != [bridge]:
+            if os.path.lexists(ARTHEXIS_ROOT / ".activation-pending"):
+                continue
+            if data["executable"] == bridge.replace("/drive-provider-", "/publications-provider-"):
+                if data != _active_arthexis():
+                    raise ValueError("inactive publication provider")
+            elif data["executable"] != bridge or data["argv"] != [bridge]:
                 raise ValueError("invalid legacy Arthexis binding")
         if type(data) is not dict or set(data) not in (MANIFEST_FIELDS_V1, MANIFEST_FIELDS_V2):
             raise ValueError("invalid provider manifest")

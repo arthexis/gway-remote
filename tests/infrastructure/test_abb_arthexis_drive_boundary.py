@@ -35,6 +35,11 @@ def catalog(*tools):
 class AbbArthexisDriveBoundaryTests(unittest.TestCase):
     def test_provider_manifest_stays_pinned(self):
         assert abb_drive_registration(registration())
+        publication = EXE.replace("/drive-", "/publications-")
+        assert abb_drive_registration(SourceRegistration(
+            "arthexis", REV, publication, (publication,), "ubuntu", True))
+        assert not abb_drive_registration(SourceRegistration(
+            "arthexis", REV, publication, (publication, "--other"), "ubuntu", True))
         assert not abb_drive_registration(registration((EXE, "--other")))
 
     def test_catalog_can_add_remove_and_rename_without_remote_changes(self):
@@ -129,7 +134,11 @@ class AbbArthexisDriveBoundaryTests(unittest.TestCase):
         assert playbook.index("    - name: Execute guarded SQLite backup, migration and activation") < playbook.index("    - name: Reconcile Drive provider with the accepted release")
         staged = (root / "scripts/stage-abb-deployments.py").read_text()
         for name in ("arthexis-drive.yml", "arthexis-drive.socket", "arthexis-drive@.service"):
-            assert name in staged
+            assert name not in staged
+        assert "arthexis-acquire.sh" in staged
+        acquisition = (root / "deploy/abb/arthexis-acquire.sh").read_text()
+        assert "--require-hashes" in acquisition
+        assert '"$source/deploy.sh" install-local "$1" ocpp-abb-1' in acquisition
 
     def test_gateway_preserves_only_authenticated_drive_typed_results(self):
         from gway_remote.mcp_gateway_federation import federated_tool_result

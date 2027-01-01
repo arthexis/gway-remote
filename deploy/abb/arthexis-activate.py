@@ -401,8 +401,65 @@ def activate(revision):
     schedule_mail(target)
 
 
+MANIFEST = Path("/etc/gway-mcp-providers/arthexis.json")
+PUBLIC = "arthexis-publications.socket"
+
+
+def atomic_file(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        out.write(data)
+        out.flush()
+        os.fchmod(out.fileno(), 0o644)
+        os.fsync(out.fileno())
+    os.replace(out.name, path)
+    sync_dir(path.parent)
+
+
+def registration(source):
+    name = "publications" if presentation_release(source) else "drive"
+    bridge = source / f"scripts/{name}-provider-bridge.py"
+    if (bridge.is_symlink() or not bridge.is_file() or bridge.stat().st_uid
+            or bridge.stat().st_mode & 0o022 or not os.access(bridge, os.X_OK)):
+        raise RuntimeError("invalid provider executable")
+    return dict(source_id="arthexis", revision=source.parent.name,
+                executable=str(bridge), argv=[str(bridge)])
+
+
+def discovery(source):
+    binding = registration(source)
+    requests = [
+        dict(id=1, method="initialize", params=dict(protocolVersion="2025-03-26",
+             capabilities={}, clientInfo=dict(name="activation", version="1"))),
+        dict(method="notifications/initialized"), dict(id=2, method="tools/list")]
+    raw = "".join(json.dumps(dict(jsonrpc="2.0", **r)) + "\n" for r in requests)
+    result = subprocess.run(["/usr/sbin/runuser", "-u", "ubuntu", "--", "/usr/bin/env",
+                             "-i", "PATH=/usr/bin:/bin", binding["executable"]],
+                            input=raw, capture_output=True, text=True, timeout=20, check=True)
+    first, second = map(json.loads, result.stdout.splitlines())
+    tools = second["result"]["tools"]
+    names = {"arthexis_drive_annual_" + suffix for suffix in
+             ("index", "read", "draft", "publish", "bitacora_read", "bitacora_edit")}
+    if (first["id"] != 1 or first["result"]["protocolVersion"] != "2025-03-26"
+            or second["id"] != 2 or len(tools) != len(names)
+            or {t["name"] for t in tools if t["inputSchema"]["type"] == "object"} != names):
+        raise RuntimeError("unexpected publication catalog")
+    return binding
+
+
+def publish(source):
+    if (ROOT / "current").resolve(strict=True) != source or not presentation_release(source):
+        raise RuntimeError("unselected release")
+    ready(source)
+    run("systemctl", "is-active", "--quiet", PUBLIC)
+    binding = discovery(source)
+    atomic_file(MANIFEST, (json.dumps(binding) + "\n").encode())
+    if json.loads(MANIFEST.read_bytes()) != binding:
+        raise RuntimeError("provider readback failed")
+
+
 def main():
-    if (len(sys.argv) != 2 or os.geteuid() != 0 or socket.gethostname() != "ocpp-abb-1"
+    provider_only = len(sys.argv) == 3 and sys.argv[2] == "--provider-only"
+    if ((len(sys.argv) != 2 and not provider_only) or os.geteuid() != 0 or socket.gethostname() != "ocpp-abb-1"
             or not re.fullmatch(r"[a-f0-9]{40}", sys.argv[1])):
         raise SystemExit("exact ABB root and revision required")
     os.umask(0o077)
@@ -411,7 +468,10 @@ def main():
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if os.path.lexists(ROOT / ".activation-pending"):
             raise RuntimeError("previous activation must be reconciled")
-        activate(sys.argv[1])
+        if provider_only:
+            publish(ROOT / "releases" / sys.argv[1] / "source")
+        else:
+            activate(sys.argv[1])
     finally:
         os.close(fd)
 
