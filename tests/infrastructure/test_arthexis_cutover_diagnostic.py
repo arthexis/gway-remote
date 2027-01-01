@@ -223,6 +223,11 @@ class DiagnosticTest(unittest.TestCase):
             path.write_text(json.dumps(good))
             path.chmod(0o600)
             assert self.read(path, owner=os.getuid()) == ("a" * 40, "writer_units_active")
+            for reason in ("writer_reservation_unavailable", "foreign_store_handle", "store_identity",
+                           "reservation_lost", "snapshot_space", "candidate_mismatch"):
+                path.write_text(json.dumps({**good, "reason": reason}))
+                assert self.read(path, owner=os.getuid()) == ("a" * 40, reason)
+            path.write_text(json.dumps(good))
             assert self.read(path, owner=os.getuid() + 1) == "unavailable"
             path.chmod(0o644)
             assert self.read(path, owner=os.getuid()) == "unavailable"

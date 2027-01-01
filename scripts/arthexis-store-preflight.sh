@@ -37,7 +37,11 @@ def read_diagnostic(path, *, owner=0):
              "store_header_format", "activation_failed",
              "preparation_process_failed", "preparation_process_unavailable",
              "preparation_evidence_invalid", "candidate_validation_failed",
-             "before_image_drift", "candidate_install_failed"}
+             "before_image_drift", "candidate_install_failed",
+             "writer_reservation_unavailable", "foreign_store_handle",
+             "holder_observation_unavailable", "store_identity", "store_sidecars",
+             "store_format", "reservation_lost", "snapshot_identity", "snapshot_space",
+             "snapshot_write", "snapshot_mismatch", "candidate_identity", "candidate_mismatch"}
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
@@ -344,7 +348,8 @@ def active_writer_guards():
             if call.returncode or len(call.stdout) > 16384:
                 result[unit] = "unavailable"
             else:
-                result[unit] = "/opt/arthexis/.activation-pending" in call.stdout
+                result[unit] = ("/opt/arthexis/.activation-pending" in call.stdout
+                                or "/opt/arthexis/.writer-fence" in call.stdout)
         except (OSError, subprocess.SubprocessError):
             result[unit] = "unavailable"
     return result
@@ -372,6 +377,7 @@ if manifest.is_file() and not manifest.is_symlink() and manifest.stat().st_size 
 else:
     print("ABB_BINDING unavailable")
 print("ABB_PENDING", os.path.lexists(root / ".activation-pending"))
+print("ABB_WRITER_FENCE", os.path.lexists(root / ".writer-fence"))
 print("ABB_TRANSITION", json.dumps(transition_milestones(
     Path("/var/lib/arthexis-backups"), root_uid=0, app_uid=pwd.getpwnam("arthexis").pw_uid),
     sort_keys=True, separators=(",", ":")))
