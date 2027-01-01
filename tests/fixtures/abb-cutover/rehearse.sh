@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+umask 022
 [[ ! -e /opt/arthexis && ! -e /var/lib/arthexis && ! -e /etc/arthexis && ! -e /etc/gway-mcp-providers ]]
 [[ $(hostname -s) != ocpp-abb-1 ]]
 id ubuntu || useradd -m ubuntu
@@ -14,7 +15,7 @@ new=$(git -C product rev-parse HEAD)
 for rev in "$old" "$new"; do
   src=/opt/arthexis/releases/$rev/source
   mkdir -p "$src"
-  git -C product archive "$rev" | tar xf - -C "$src"
+  git -C product archive "$rev" | tar --no-same-permissions -xf - -C "$src"
   echo "$rev" >"$src/../.complete"
   /usr/bin/python3 -m venv "$src/.venv"
   "$src/.venv/bin/pip" install -q --only-binary=:all: -r "$src/requirements.txt"

@@ -37,6 +37,18 @@ p = Path("/etc/gway-remote/abb-deployments.json")
 expected = {"schema": 1, "applications": {"arthexis": sys.argv[1], "ocpp_reports": sys.argv[2]}}
 assert json.loads(p.read_text()) == expected, "existing application pins changed"
 PINS
+  # Verify both actual recipes, then dry-run eligibility for current main.
+  # The receiver-only path never applies the dry-run pins.
+  python3 -I -B - "$source" "$arthexis" "$reports" <<'RESOLVE'
+import sys
+sys.path.insert(0, sys.argv[1])
+from gway_remote.abb_deployment_policy import resolve
+assert resolve("arthexis")["revision"] == sys.argv[2]
+assert resolve("ocpp_reports")["revision"] == sys.argv[3]
+RESOLVE
+  candidate=$(git ls-remote --exit-code https://github.com/arthexis/arthexis.git refs/heads/main | cut -f1)
+  [[ "$candidate" =~ ^[a-f0-9]{40}$ ]] || exit 4
+  stage=(python3 -B "$source/scripts/stage-abb-deployments.py" --expected-gway-revision "$gway" --arthexis-revision "$candidate" --reports-revision "$reports")
   stage+=(--preserve-reports)
 fi
 "${stage[@]}"
