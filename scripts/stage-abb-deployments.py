@@ -176,8 +176,7 @@ def stage(pins, *, apply, preserve_reports=False, preserve_arthexis=False, retry
         run("systemctl", "is-active", "--quiet", service + ".service")
     files = SOURCE / "deploy" / "abb"
     template = read_root_file(files / "deploy.sh.in")
-    assets = {} if preserve_arthexis else {name: read_root_file(files / name) for name in ("arthexis.yml", "arthexis-activate.py",
-                 "arthexis-drive.yml", "arthexis-drive.socket", "arthexis-drive@.service")}
+    assets = {} if preserve_arthexis else {name: read_root_file(files / name) for name in ("arthexis-acquire.sh",)}
     desired = (json.dumps({"schema": 1, "applications": pins}, sort_keys=True) + "\n").encode()
     if retry_failed_request is not None:
         checkout = ROOT / "arthexis" / pins["arthexis"]

@@ -20,6 +20,10 @@ for rev in "$old" "$new"; do
   /usr/bin/python3 -m venv "$src/.venv"
   "$src/.venv/bin/pip" install -q --only-binary=:all: -r "$src/requirements.txt"
 done
+mkdir -p "$src/bundle/application"
+echo "$new" >"$src/bundle/revision"
+"$src/.venv/bin/python" -m pip download -q --isolated --only-binary=:all: --require-hashes -r "$src/deployment/production/application.lock" --dest "$src/bundle/application"
+touch /opt/arthexis/.managed-ingress
 ln -s /opt/arthexis/releases/$old/source /opt/arthexis/current
 cp deploy/abb/arthexis-drive.socket deploy/abb/arthexis-drive@.service "$src"/ansible/assets/systemd/arthexis-mail.* /etc/systemd/system/
 sed 's|/bin/arthexis-web 8888|/.venv/bin/daphne -b 127.0.0.1 -p 8888 arthexis.asgi:application|' "$src/ansible/assets/systemd/arthexis.service" >/etc/systemd/system/arthexis.service

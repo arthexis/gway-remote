@@ -7,7 +7,7 @@ import subprocess
 import sys
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location("app", "deploy/abb/arthexis-activate.py")
+spec = importlib.util.spec_from_file_location("app", "product/deployment/production/activate.py")
 app = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(app)
 rev = sys.argv[1]
@@ -78,9 +78,14 @@ original = edit(old)
 edit(old, conflict=True)
 assert not (app.ROOT / ".activation-pending").exists()
 # Preserve the failed attempt. Use separate synthetic custody for the success case.
-app.BACKUPS = app.BACKUPS / "independent"
-app.BACKUPS.mkdir()
-app.handoff(rev)
+app.BACKUPS.rename("/var/lib/retained-failure")
+acquired = Path("/root/acquired")
+target.rename(acquired)
+target.parent.rename("/root/prior-rehearsal")
+(acquired / ".venv").rename("/root/previous-venv")
+(acquired / ".public-static").rename("/root/previous-static")
+host = subprocess.check_output(["hostname", "-s"], text=True).strip()
+subprocess.run([acquired / "deploy.sh", "install-local", rev, host], check=True)
 assert app.generation(app.DB) == 4
 assert not app.enabled(app.DRIVE, "is-enabled")
 assert not app.enabled(app.DRIVE, "is-active")

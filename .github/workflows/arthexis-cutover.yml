@@ -18,8 +18,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: arthexis/arthexis
-          ref: 3a6c52433fcea46a675e6d483fece7164089cb55
+          ref: 9e10f4c2cbe64b4d402d50da73ed21919da649ad
           fetch-depth: 0
           persist-credentials: false
           path: product
+      - run: sudo apt-get update -qq && sudo apt-get install -y ansible-core python3-venv
       - run: sudo bash tests/fixtures/abb-cutover/rehearse.sh
