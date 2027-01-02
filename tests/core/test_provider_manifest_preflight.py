@@ -125,6 +125,26 @@ class PreflightTests(unittest.TestCase):
             with self.subTest(rule=rule), self.assertRaises(ValueError):
                 validate(json.dumps(row).encode())
 
+    def test_exact_bounded_cursor_and_key_patterns(self):
+        row = copy.deepcopy(MANIFEST)
+        props = row["tools"][0]["inputSchema"]["properties"]
+        for rule in [
+            {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+            {"type": "string", "pattern": r"^v1\.[0-9a-f]{16}\.[0-9a-f]{32}$"},
+            {"type": "string", "pattern": "^[A-Za-z0-9_-]+$", "minLength": 1, "maxLength": 768},
+        ]:
+            props["cursor"] = rule
+            self.assertFalse(validate(json.dumps(row).encode())["registered"])
+        for rule in [
+            {"type": "string", "pattern": "^[A-Za-z0-9_-]+$"},
+            {"type": "string", "pattern": "^[A-Za-z0-9_-]+$", "minLength": 0, "maxLength": 768},
+            {"type": "string", "pattern": "^[A-Za-z0-9_-]+$", "minLength": 1, "maxLength": 769},
+            {"type": "string", "pattern": "^[0-9a-f]+$"},
+        ]:
+            props["cursor"] = rule
+            with self.subTest(rule=rule), self.assertRaises(ValueError):
+                validate(json.dumps(row).encode())
+
     def test_duplicate_json_nonfinite_and_oversize_refused(self):
         for raw in (b'{"source_id":"ok","source_id":"other"}', b'{"x":NaN}', b"x" * (LIMIT + 1)):
             with self.subTest(size=len(raw)), self.assertRaises(ValueError):

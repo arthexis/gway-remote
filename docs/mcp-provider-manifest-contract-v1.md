@@ -43,8 +43,9 @@ has been reviewed. There is no remote provider registration operation here.
 
 The structural checker retains numeric minimum/maximum bounds (exact signed
 64-bit integer declarations; interoperable finite number bounds), boolean
-uniqueItems, default annotations, the reviewed repository/digest patterns
-and the UUID format. Other patterns/formats are rejected. Defaults are
+uniqueItems, default annotations, the reviewed repository/digest and fixed key/cursor patterns
+and the UUID format. Opaque ASCII cursor declarations require explicit bounds
+within 1–768 characters. Other patterns/formats are rejected. Defaults are
 preserved, not inserted. This operation does not check invocation values,
 register providers or alter runtime authorization.
 
