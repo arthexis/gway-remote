@@ -16,7 +16,12 @@ TOOL = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
 SHA = re.compile(r"[a-f0-9]{40}\Z")
 DIGEST = re.compile(r"[a-f0-9]{64}\Z")
 TYPES = {"object", "array", "string", "integer", "number", "boolean", "null"}
-PATTERNS = {r"^arthexis/(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}$", r"^[0-9a-f]{64}$"}
+BOUNDED_CURSOR = r"^[A-Za-z0-9_-]+$"
+PATTERNS = {
+    r"^arthexis/(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}$",
+    r"^[0-9a-f]{64}$", r"^[0-9a-f]{32}$",
+    r"^v1\.[0-9a-f]{16}\.[0-9a-f]{32}$", BOUNDED_CURSOR,
+}
 MAX_I64 = 2**63 - 1
 SAFE_NUMBER = 2**53 - 1
 ANN = {"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}
@@ -102,6 +107,9 @@ def _schema(value, depth=0):
         _require(type(value["uniqueItems"]) is bool)
     if "pattern" in value:
         _require(type(value["pattern"]) is str and value["pattern"] in PATTERNS)
+        if value["pattern"] == BOUNDED_CURSOR:
+            low, high = value.get("minLength"), value.get("maxLength")
+            _require(type(low) is int and type(high) is int and 1 <= low <= high <= 768)
     if "format" in value:
         _require(value["format"] == "uuid")
     # JSON Schema default is an annotation. Preserve it without applying it.
