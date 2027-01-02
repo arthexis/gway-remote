@@ -386,6 +386,28 @@ jobs:
               echo "Deployment incomplete. Inspect admission, local receipt and target jobs before recovery." >> "$GITHUB_STEP_SUMMARY"
             fi
           fi
+          # Report observations separately; never infer a target's acceptance
+          # from a successful job on the other target.
+          controller_outcome=not_attempted
+          case "$LOCAL" in
+            success)
+              if [[ "$accepted" == true ]]; then
+                controller_outcome=verified
+              else
+                controller_outcome=job_succeeded_unverified
+              fi ;;
+            failure|cancelled) controller_outcome=interrupted ;;
+          esac
+          gateway_outcome=not_attempted
+          if [[ "$PARALLEL $SEQUENTIAL" =~ failure|cancelled ]]; then
+            gateway_outcome=interrupted
+          elif [[ "$PARALLEL" == success || "$SEQUENTIAL" == success ]]; then
+            if [[ "$accepted" == true && "$VERIFY" == success ]]; then
+              gateway_outcome=verified
+            else
+              gateway_outcome=job_succeeded_unverified
+            fi
+          fi
           case "$MODE" in
             true) mode=parallel ;;
             false) mode=sequential ;;
@@ -419,5 +441,7 @@ jobs:
             printf '| Watchtower parallel | %s |\n' "$PARALLEL"
             printf '| Watchtower sequential | %s |\n' "$SEQUENTIAL"
             printf '| Joint acceptance | %s |\n' "$VERIFY"
+            printf '| Controller outcome | %s |\n' "$controller_outcome"
+            printf '| Watchtower outcome | %s |\n' "$gateway_outcome"
           } >> "$GITHUB_STEP_SUMMARY"
           if [[ "$accepted" == false ]]; then exit 1; fi
