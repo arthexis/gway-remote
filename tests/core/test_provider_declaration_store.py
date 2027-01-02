@@ -32,7 +32,7 @@ class DeclarationStoreTests(unittest.TestCase):
         self.assertEqual(self.count("providers"), 1)
         self.assertEqual(self.count("provider_revisions"), 1)
         self.assertEqual(self.count("provider_events"), 2)
-        self.assertEqual(list_declarations(self.db)[0]["declared_scope"], "execute")
+        self.assertEqual(list_declarations(self.db)[0]["tools"][0]["declared_scope"], "execute")
         self.assertFalse(list_declarations(self.db)[0]["runtime_registered"])
 
     def test_history_withdrawal_and_reactivation(self):
@@ -104,9 +104,11 @@ class DeclarationStoreTests(unittest.TestCase):
             before = self.path.read_bytes()
             listed = run("list")
             self.assertFalse(listed["runtime_catalog"])
-            self.assertEqual(listed["declarations"][0]["tool_name"], "status")
+            self.assertEqual(listed["declarations"][0]["tools"][0]["tool_name"], "status")
             self.assertEqual(before, self.path.read_bytes())
-            self.assertTrue(run("unregister", "fixture")["declaration_changed"])
+            self.assertEqual(run("unregister", "fixture", "--if-event", str(result["event_sequence"]+1))["status"], "stale")
+            self.assertEqual(run("list")["declarations"][0]["event_sequence"], result["event_sequence"])
+            self.assertTrue(run("unregister", "fixture", "--if-event", str(result["event_sequence"]))["declaration_changed"])
             self.assertEqual(run("list")["declarations"], [])
             self.assertFalse(run("unregister", "fixture")["declaration_changed"])
 
@@ -120,3 +122,39 @@ class DeclarationStoreTests(unittest.TestCase):
             with open_declaration_fixture(wrong, read_only=False):
                 self.fail("unknown schema accepted")
         self.assertEqual(before, wrong.read_bytes())
+
+
+    def test_empty_provider_is_present_in_list(self):
+        import json
+        raw = json.loads(manifest())
+        raw["tools"] = []
+        register_declaration(self.db, json.dumps(raw).encode())
+        listed = list_declarations(self.db)
+        self.assertEqual(len(listed), 1)
+        self.assertEqual(listed[0]["source_id"], "fixture")
+        self.assertEqual(listed[0]["tools"], [])
+
+    def test_stale_automatic_cleanup_cannot_withdraw_latest_event(self):
+        a = register_declaration(self.db, manifest())
+        b = register_declaration(self.db, manifest(revision="b" * 40))
+        result = unregister_declaration(self.db, "fixture", expected_event=a["event_sequence"])
+        self.assertEqual(result["status"], "stale")
+        self.assertFalse(result["declaration_changed"])
+        self.assertEqual(list_declarations(self.db)[0]["event_sequence"], b["event_sequence"])
+        self.assertEqual(self.count("provider_events"), 2)
+        self.assertTrue(unregister_declaration(self.db, "fixture", expected_event=b["event_sequence"])["declaration_changed"])
+        c = register_declaration(self.db, manifest(revision="b" * 40))
+        self.assertEqual(unregister_declaration(self.db, "fixture", expected_event=b["event_sequence"])["status"], "stale")
+        self.assertEqual(list_declarations(self.db)[0]["event_sequence"], c["event_sequence"])
+
+    def test_same_revision_updates_retain_historical_tool_snapshots(self):
+        import json
+        register_declaration(self.db, manifest())
+        register_declaration(self.db, manifest(read=False))
+        rows = self.db.execute("SELECT tool_snapshot FROM provider_events ORDER BY event_sequence").fetchall()
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(json.loads(rows[0][0])[0]["annotations"]["readOnlyHint"])
+        self.assertFalse(json.loads(rows[1][0])[0]["annotations"]["readOnlyHint"])
+        self.assertEqual(self.count("provider_revisions"), 1)
+        self.assertEqual(self.count("provider_tools"), 1)
+        self.assertEqual(list_declarations(self.db)[0]["tools"][0]["declared_scope"], "execute")
