@@ -1,0 +1,26 @@
+name: Disposable Arthexis cutover
+on:
+  pull_request:
+    paths:
+      - 'deploy/abb/arthexis*'
+      - 'tests/fixtures/abb-cutover/**'
+      - '.github/workflows/arthexis-cutover.yml'
+permissions:
+  contents: read
+jobs:
+  recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: arthexis/arthexis
+          ref: f3e6a83aa5e29552382b4f41ae9ac23156b879a4
+          fetch-depth: 0
+          persist-credentials: false
+          path: product
+      - run: sudo apt-get update -qq && sudo apt-get install -y ansible-core python3-venv
+      - run: sudo bash tests/fixtures/abb-cutover/rehearse.sh

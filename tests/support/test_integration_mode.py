@@ -29,6 +29,13 @@ class IntegrationModeTests(unittest.TestCase):
                 self.assertFalse(getattr(case, "__unittest_skip__", False))
                 self.assertEqual(case(), "ran")
 
+    def test_sharded_discovery_retains_full_mode_and_required_gate(self):
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()
+        self.assertIn('env:\n  GWAY_FULL_TESTS: "1"', workflow)
+        self.assertIn("shard: [0, 1, 2]", workflow)
+        self.assertIn("discovery-coverage]", workflow)
+        self.assertIn("python -m tests.support.discovery_shards run", workflow)
+
     def test_dedicated_openssh_fixture_keeps_full_mode_across_sudo(self):
         workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()
         self.assertIn('sudo -n env GWAY_FULL_TESTS=1 GWAY_TEST_PILOT_OPENSSH=1 ', workflow)

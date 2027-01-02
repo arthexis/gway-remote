@@ -11,7 +11,12 @@ if [[ "$pair" == 1 ]]; then
 fi
 [[ "$provider_only" =~ ^[01]$ && ( "$provider_only" == 0 || -z "$retry" ) ]] || exit 2
 [[ -z "$retry" || "$retry" =~ ^[a-f0-9]{32}$ ]] || exit 2
-for sha in "$gway" "$target"; do [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || exit 2; done
+[[ "$gway" =~ ^[a-f0-9]{40}$ ]] || exit 2
+if [[ "$provider_only" == 1 ]]; then
+    [[ "$target" == active && "$preview_only" == 0 && "$pair" == 0 ]] || exit 2
+else
+    [[ "$target" =~ ^[a-f0-9]{40}$ ]] || exit 2
+fi
 [[ "$preview_only" =~ ^[01]$ ]] || exit 2
 if [[ "$preview_only" == 1 ]]; then
     [[ "$provider_only" == 0 && -z "$retry" ]] || exit 2
@@ -42,21 +47,47 @@ systemctl is-active --quiet arthexis.service
 active=$(readlink -f /opt/arthexis/current)
 [[ "$active" =~ ^/opt/arthexis/releases/[a-f0-9]{40}/source$ ]] || exit 4
 if [[ "$provider_only" == 1 || "$pair" == 1 ]]; then
-    [[ "$active" == "/opt/arthexis/releases/$target/source" ]] || exit 4
     [[ ! -L "$state/ocpp-abb-1-deploy.lock" ]] || exit 2
     exec 9>>"$state/ocpp-abb-1-deploy.lock"
     flock -n 9 || exit 3
-    python3 -I -B - "$target" <<'PYDRAIN'
+    [[ "$(readlink -f /opt/arthexis/current)" == "$active" ]] || exit 4
+    if [[ "$provider_only" == 1 ]]; then
+        target=${active%/source}
+        target=${target##*/}
+    fi
+    [[ "$active" == "/opt/arthexis/releases/$target/source" ]] || exit 4
+    python3 -I -B - "$target" "$provider_only" <<'PYDRAIN'
 import json, pathlib, sys
 sys.path.insert(0, str(pathlib.Path("/opt/gway-remote/gway_remote").resolve().parent))
 from gway_remote.mcp_deployment_broker import deployments_drained, request_status, STATE_DIR
-if not deployments_drained():
+metadata = sys.argv[2] == "1"
+if metadata:
+    import fcntl, os, stat
+    from gway_remote.mcp_deployment_broker import cleanup_outstanding, LOCK_NAME, _private_state
+    _private_state(STATE_DIR)
+    locks = []
+    for path in (STATE_DIR / LOCK_NAME, *STATE_DIR.glob(".request-lock-*")):
+        if path.is_symlink() or not path.is_file():
+            raise RuntimeError("invalid deployment lock")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077
+                or info.st_nlink != 1 or not os.path.samestat(info, path.lstat())):
+            raise RuntimeError("unsafe deployment lock")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        locks.append(fd)
+    if cleanup_outstanding(STATE_DIR):
+        raise RuntimeError("deployment cleanup pending")
+    for path in STATE_DIR.glob("status-*.json"):
+        if path.is_symlink() or json.loads(path.read_text()).get("state") not in {"succeeded", "failed"}:
+            raise RuntimeError("unresolved deployment status")
+elif not deployments_drained():
     raise RuntimeError("deployment cleanup pending")
 for path in STATE_DIR.glob("request-*.json"):
     if path.is_symlink():
         raise RuntimeError("unsafe receipt")
     row = json.loads(path.read_text())
-    receipt = request_status(row["application"], row["request_id"])
+    receipt = request_status(row["application"], row["request_id"], worker_claim=metadata)
     if receipt["state"] not in {"succeeded", "failed"}:
         raise RuntimeError("unresolved deployment receipt")
     if (receipt.get("application") == "arthexis" and receipt.get("revision") == sys.argv[1]
@@ -90,6 +121,21 @@ git clone -q --depth 1 --single-branch --branch main https://github.com/arthexis
 PROVIDER
     [[ "$(fingerprint)" == "$before" ]]
     [[ "$(systemctl show arthexis.service -p MainPID -p ExecMainStartTimestampMonotonic)" == "$app_before" ]]
+    [[ "$(readlink -f /opt/arthexis/current)" == "$active" ]] || exit 5
+    python3 -I -B - "$target" <<'PYREADBACK'
+import json, pathlib, stat, sys
+target = sys.argv[1]
+bridge = "/opt/arthexis/releases/" + target + "/source/scripts/drive-provider-bridge.py"
+publication = bridge.replace("/drive-provider-", "/publications-provider-")
+if pathlib.Path(publication).is_file():
+    bridge = publication
+expected = {"source_id": "arthexis", "revision": target, "executable": bridge, "argv": [bridge]}
+manifest = pathlib.Path("/etc/gway-mcp-providers/arthexis.json")
+info = manifest.lstat()
+if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
+        or json.loads(manifest.read_bytes()) != expected):
+    raise RuntimeError("provider manifest readback failed")
+PYREADBACK
     echo "ARTHEXIS_PROVIDER_RECONCILED $target"
     exit 0
 fi
@@ -99,13 +145,16 @@ if [[ "$active" == "/opt/arthexis/releases/$target/source" ]]; then
 import json, pathlib, stat, sys
 target = sys.argv[1]
 bridge = "/opt/arthexis/releases/" + target + "/source/scripts/drive-provider-bridge.py"
+publication = bridge.replace("/drive-provider-", "/publications-provider-")
+if pathlib.Path(publication).is_file():
+    bridge = publication
 manifest = pathlib.Path("/etc/gway-mcp-providers/arthexis.json")
 if pathlib.Path(bridge).is_file():
     s = manifest.lstat()
     if not stat.S_ISREG(s.st_mode) or s.st_uid != 0 or s.st_mode & 0o022:
         raise RuntimeError("untrusted Arthexis provider manifest")
-    expected = {"source_id": "arthexis", "revision": target, "executable": bridge, "argv": [bridge]}
-    if json.loads(manifest.read_text()) != expected:
+    legacy = {"source_id": "arthexis", "revision": target, "executable": bridge, "argv": [bridge]}
+    if json.loads(manifest.read_text()) != legacy:
         raise RuntimeError("active provider manifest stale; owner reconciliation required")
 elif manifest.exists() or manifest.is_symlink():
     raise RuntimeError("unexpected provider manifest; owner reconciliation required")

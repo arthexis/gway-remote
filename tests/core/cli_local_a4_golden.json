@@ -1,7 +1,7 @@
 {
   "--help": {
     "code": 0,
-    "stdout_sha256": "bb5b3f9ee4012dba49bfd6e2c62d2f57cea4b92a49bf794293597b719fab136a",
+    "stdout_sha256": "62ceaeb3b60fe917977445217af7577cfbb95315b1f0877268c7e284730211ed",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "run --help": {
@@ -58,7 +58,7 @@
   "watch --wrong": {
     "code": 2,
     "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stderr_sha256": "53d66b681899c73fc8632141ae89e9baa99d5085f734367d28aa615524d8f319"
+    "stderr_sha256": "419c99a771c8ba23e882851b974f3fd73cf7401cfcee89d75ee03ad533f7deb4"
   },
   "watchdog": {
     "code": 2,
@@ -95,27 +95,27 @@
   "codex task": {
     "code": 2,
     "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stderr_sha256": "e448bd03bb6f9797797c5489dcacb5419762e64e1886ad3f91a4d73e6f6a3ddb"
+    "stderr_sha256": "03fbf131e7cec48663999059e7b62f50e2d994466b41902505e3173cd320b505"
   },
   "codex approve": {
     "code": 2,
     "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stderr_sha256": "5d52284c046e05b5a206c8f0338506738c9a16a82752da62f9dce7f1c0bafa7b"
+    "stderr_sha256": "b848ea8758d15876cc235fded822ca218d47e0f2666fd459d8182ba439574b11"
   },
   "codex next unexpected": {
     "code": 2,
     "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stderr_sha256": "79d0d46c8a9e0a09985c9d1398da377414a580f3cdde79ae732bcb718768bc9b"
+    "stderr_sha256": "feb39339e972894084eff879b6ff849f09816b3437910285407342f875bf6a28"
   },
   "codex submit": {
     "code": 2,
     "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stderr_sha256": "b16651bf42e19572e63a67ae4b7628d22e6b6461885bd5a628758c2bf027c916"
+    "stderr_sha256": "5d3074e90b70e3d8f9c2e820bc56a6ce12ed925d51577641997a965c155ba8f2"
   },
   "codex veto": {
     "code": 2,
     "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stderr_sha256": "be2febeed29162caeb7a806ab6b1dd1aa802dd9ee61ef019b813c570bad28b8f"
+    "stderr_sha256": "97c0f4257d62c4ed8f1a7cb36c2dde9d028562a246b81373fe93a38fc878707a"
   },
   "api --port invalid": {
     "code": 2,

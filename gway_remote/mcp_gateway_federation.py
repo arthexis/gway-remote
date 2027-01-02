@@ -93,14 +93,23 @@ def discover_node(transport, node, selection=None, requested_tool=None):
             return response, status
 
 
+def transient_provider_outage(entry):
+    error = entry.get("error")
+    return (entry["status"] == "unavailable" and entry["tools"] == []
+            and type(error) is dict and error.get("provider") == entry["provider"]
+            and error.get("code") in ("provider_unavailable", "provider_timeout"))
+
+
 class DiscoveryRoutes(dict):
     """Live routes only; past names are used solely for 503 classification."""
-    def __init__(self, routes, health, prior, *, canonical=False, abb_drive_unavailable=False):
+    def __init__(self, routes, health, prior, *, canonical=False, abb_drive_unavailable=False,
+                 provider_outages=None):
         super().__init__(routes)
         self.health = health
         self.prior = prior
         self.canonical = canonical
         self.abb_drive_unavailable = abb_drive_unavailable
+        self.provider_outages = provider_outages or {}
 
     def unavailable_scope(self, name, arguments):
         from .node_exec_contract import RELAY_ONLY_NODE
@@ -113,6 +122,8 @@ class DiscoveryRoutes(dict):
         node = arguments.get('node', 'gway-001')
         if type(node) is not str:
             return None
+        if name not in self and name in self.provider_outages.get(node, ()):
+            return 'read'
         if 'node' not in arguments and name not in self.prior.get(node, {}):
             matches = [n for n, names in self.prior.items()
                        if name in names and name.startswith(n.replace('-', '_') + '_')]
@@ -141,6 +152,7 @@ class FederatedProviders:
         self.legacy_aliases = legacy_aliases
         self.agentops_status_channel = None
         self._prior = {}
+        self._prior_provider_reads = {}
         self._prior_lock = threading.Lock()
 
         self._discovery_lock = threading.Lock()
@@ -270,6 +282,14 @@ class FederatedProviders:
             and type(p["error"].get("code")) is str
             and p["error"]["code"] in ABB_ARTHEXIS_TRANSIENT_ERRORS
             for p in replies.get(RELAY_ONLY_NODE, {}).get("providers", ()))
+        provider_outages = {}
+        observed_reads = {}
+        if self.canonical and not conflicts:
+            for name, route in routes.items():
+                for node, actual in route[5].items():
+                    if node != RELAY_ONLY_NODE and actual[3:5] == ("read", True):
+                        observed_reads.setdefault(node, {})[name] = actual[1]
+
         # Only validated current declarations can update historical names.
         # Bounded by enrolled nodes and catalog limits; never used to dispatch.
         now = time.monotonic()
@@ -301,9 +321,36 @@ class FederatedProviders:
                 names = {name: route[3] for name, route in routes.items()
                          if node in (route[5] if len(route) > 5 else (route[0],))}
                 self._prior[node] = (now, names)
+            # A successful node probe can carry a transient provider error.
+            # Keep the earlier read observation through that error at its
+            # original timestamp. A missing, denied or changed declaration
+            # clears the observed names for that provider.
+            self._prior_provider_reads = {
+                n: {name: item for name, item in known.items() if 0 <= now - item[1] <= 300}
+                for n, known in self._prior_provider_reads.items() if n in enrolled
+            }
+            if self.canonical and not conflicts:
+                for node, response in replies.items():
+                    if node == RELAY_ONLY_NODE:
+                        continue  # Keep the separately reviewed ABB policy.
+                    providers = response["providers"]
+                    transient = {p["provider"] for p in providers if transient_provider_outage(p)}
+                    # Targeted tools/list hints cannot prove that other tools
+                    # disappeared. Only complete provider catalogs can do so.
+                    if requested_tool is not None:
+                        continue
+                    known = self._prior_provider_reads.setdefault(node, {})
+                    for name, (source, _) in tuple(known.items()):
+                        if source in transient:
+                            provider_outages.setdefault(node, set()).add(name)
+                        elif not health[node].get("selected") or source in selection:
+                            del known[name]
+                    known.update({name: (source, now)
+                                  for name, source in observed_reads.get(node, {}).items()})
             prior = {n: entry[1] for n, entry in self._prior.items()}
         snapshot = DiscoveryRoutes(routes, health, prior, canonical=self.canonical,
-                                   abb_drive_unavailable=abb_drive_unavailable)
+                                   abb_drive_unavailable=abb_drive_unavailable,
+                                   provider_outages=provider_outages)
         if catalog_only:
             # Diagnostic metadata only. Never persist it in prior routes or
             # consult it for dispatch. The status projection joins visible routes.
@@ -671,7 +718,12 @@ def federated_tool_result(selected, *, provider=None):
                     for item in selected["content"])):
         validate_capture_image(selected)
         return selected
-    return {"content": [{"type": "text", "text": json.dumps(selected, separators=(",", ":"))}]}
+    result = {"content": [{"type": "text", "text": json.dumps(selected, separators=(",", ":"))}]}
+    # Keep the legacy nested text shape, but do not report provider errors
+    # as successful tool calls on the outer MCP envelope.
+    if type(selected) is dict and selected.get("isError") is True:
+        result["isError"] = True
+    return result
 
 
 def validate_capture_image(selected):

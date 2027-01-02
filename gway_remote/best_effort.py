@@ -78,17 +78,18 @@ def execute(client, now, installers, directory=DEFAULT_DIR, *, bypass_quiet=Fals
         for name, repo, sha in snapshot:
             started = stamp()
             invoked = False
+            launcher_uid = None
             try:
                 prior = read_attempt(directory, name)
                 ci = ci_for_head(client, repo, sha)
                 if ci != "success":
                     results.append({"name": name, "sha": sha, "status": "blocked",
-                                    "progress": batch_progress(name, sha, started, "blocked", reason="dependency"),
+                                    "progress": batch_progress(name, sha, started, "blocked", reason="dependency", selected_repository=repo),
                                     "reason": f"merged PR CI {ci}; successful merged PR CI required"})
                     continue
                 if main_head(client, repo).lower() != sha.lower():
                     results.append({"name": name, "sha": sha, "status": "blocked",
-                                    "progress": batch_progress(name, sha, started, "blocked", reason="revision_mismatch"),
+                                    "progress": batch_progress(name, sha, started, "blocked", reason="revision_mismatch", selected_repository=repo),
                                     "reason": "main SHA changed during deployment"})
                     continue
                 with component_publication(directory, name) as handle:
@@ -102,6 +103,7 @@ def execute(client, now, installers, directory=DEFAULT_DIR, *, bypass_quiet=Fals
                     try:
                         with capture_installation(directory, name, sha, filename):
                             invoked = True
+                            launcher_uid = os.geteuid()
                             installers[name](sha)
                             if verify is not None:
                                 verify(name, sha)
@@ -112,7 +114,7 @@ def execute(client, now, installers, directory=DEFAULT_DIR, *, bypass_quiet=Fals
                         if tail:
                             print(f"Installer failure tail for {name} ({filename}):\n{tail}", flush=True)
                         results.append({"name": name, "sha": sha, "status": "failed",
-                                        "progress": batch_progress(name, sha, started, "failed"),
+                                        "progress": batch_progress(name, sha, started, "failed", launcher_uid=launcher_uid, selected_repository=repo),
                                         "log": filename, "reason": sanitize(str(exc))[:500]})
                         continue
                     observed = installation_finished(notify, name, sha)
@@ -120,17 +122,17 @@ def execute(client, now, installers, directory=DEFAULT_DIR, *, bypass_quiet=Fals
                     mark(name, sha, outcome, directory, log=filename)
                     returned()
                     results.append({"name": name, "sha": sha, "status": outcome, "log": filename,
-                                    "progress": batch_progress(name, sha, started, outcome, observed)})
+                                    "progress": batch_progress(name, sha, started, outcome, observed, launcher_uid=launcher_uid, selected_repository=repo)})
             except Exception as exc:
                 if invoked:
                     # A receipt or diagnostic failure after invocation cannot
                     # establish that the installer made no changes.
                     results.append({"name": name, "sha": sha, "status": "failed",
-                                    "progress": batch_progress(name, sha, started, "unknown"),
+                                    "progress": batch_progress(name, sha, started, "unknown", launcher_uid=launcher_uid, selected_repository=repo),
                                     "log": filename, "reason": "installation outcome unconfirmed"})
                     continue
                 results.append({"name": name, "sha": sha, "status": "blocked",
-                                "progress": batch_progress(name, sha, started, "blocked", reason=failure(exc)),
+                                "progress": batch_progress(name, sha, started, "blocked", reason=failure(exc), selected_repository=repo),
                                 "reason": f"preflight unavailable: {sanitize(str(exc))[:400]}"})
         unsuccessful = [row for row in results if row["status"] not in ("installed", "staged")]
         return {"decision": "partial" if unsuccessful else "completed",
@@ -153,6 +155,7 @@ def execute(client, now, installers, directory=DEFAULT_DIR, *, bypass_quiet=Fals
         return {"decision": decision.state, "reason": decision.reason, "results": []}
     results = []
     for name, sha in decision.pending:
+        repo = dict(TARGETS)[name]
         started = stamp()
         if any(main_head(client, dict(TARGETS)[state.name]).lower() != state.sha.lower()
                for state in snapshot):
@@ -169,8 +172,10 @@ def execute(client, now, installers, directory=DEFAULT_DIR, *, bypass_quiet=Fals
             returned = begin_publication(directory, name, sha, handle)
             notify = DeploymentSound(name, revision=sha)
             notify("deploy-started")
+            launcher_uid = None
             try:
                 with capture_installation(directory, name, sha, filename):
+                    launcher_uid = os.geteuid()
                     installers[name](sha)
                     if verify is not None:
                         verify(name, sha)
@@ -178,7 +183,7 @@ def execute(client, now, installers, directory=DEFAULT_DIR, *, bypass_quiet=Fals
                 notify("deploy-failed")
                 mark(name, sha, "failed", directory, error=exc, log=filename)
                 results.append({"name": name, "sha": sha, "status": "failed",
-                                "progress": batch_progress(name, sha, started, "failed"),
+                                "progress": batch_progress(name, sha, started, "failed", launcher_uid=launcher_uid, selected_repository=repo),
                                 "log": filename, "error": sanitize(str(exc))[:500]})
                 break
             else:
@@ -186,7 +191,7 @@ def execute(client, now, installers, directory=DEFAULT_DIR, *, bypass_quiet=Fals
                 mark(name, sha, "installed", directory, log=filename)
                 returned()
                 results.append({"name": name, "sha": sha, "status": "installed",
-                                "progress": batch_progress(name, sha, started, "installed", observed),
+                                "progress": batch_progress(name, sha, started, "installed", observed, launcher_uid=launcher_uid, selected_repository=repo),
                                 "log": filename})
     return {"decision": "completed", "results": results}
 

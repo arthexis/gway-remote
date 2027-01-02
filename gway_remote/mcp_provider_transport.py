@@ -111,6 +111,10 @@ class ProviderTransport:
                     and ssh_read_deadline(request["provider"], request["tool"]) is not None
                     and response == {"node": node, "request_id": rid, "error": "provider_timeout"}):
                 raise TimeoutError("provider_stdio_timeout")
+            if (operation == "provider_read" and type(response) is dict
+                    and response in ({"node": node, "request_id": rid, "error": "provider_unavailable"},
+                                     {"node": node, "request_id": rid, "error": "provider_timeout"})):
+                raise ProviderUnavailable(node, rid, response["error"])
             if type(response) is not dict or "result" not in response:
                 raise ValueError("invalid provider response")
             if (scenario or traced) and (response.get("request_id") != payload["request_id"]

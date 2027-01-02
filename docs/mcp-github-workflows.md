@@ -63,3 +63,14 @@ Do not expose GitHub issue data through an anonymous gateway.
 If detailed error excerpts are necessary, introduce a separately reviewed
 credential-aware log redaction and explicit opt-in mechanism. Arbitrary
 raw logs are not safe to expose to an LLM by default.
+
+### Federated read failure classification
+
+A provider's matching, well-formed JSON-RPC invalid-arguments or server error
+during an admitted read tool call is returned as an MCP tool result with
+`isError: true` and a fixed sanitized reason. The gateway preserves the legacy
+nested text result while propagating the outer error flag. A correlated
+provider-unavailable/timeout reply from an authenticated read relay is an
+unavailable result (HTTP 503), not a permission denial. Uncorrelated replies,
+actual permission denials, unclassified SSH exits, and uncertain writes remain
+fail-closed. No automatic call replay or authorization changes are introduced.

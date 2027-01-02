@@ -530,6 +530,107 @@ class MCPRuntimeStageTests(unittest.TestCase):
             self.assertFalse((self.prefix / "current").exists())
             self.assertEqual(json.loads((self.prefix / "releases" / sha / "manifest.json").read_text())["revision"], sha)
 
+    def test_failed_supervisor_records_only_fixed_fields_and_preserves_exception(self):
+        attempt = "b" * 32
+        error = subprocess.CalledProcessError(2, ["private argv"], output=b"private output")
+
+        def fail(*args):
+            STAGE.supervisor_phase("ansible")
+            raise error
+
+        with (patch.dict(os.environ, {"GWAY_MCP_TRANSACTION_ATTEMPT": attempt}),
+              patch("sys.argv", ["stage", "--supervised-deploy", "--revision", self.sha]),
+              patch.object(STAGE, "configured_deployment_lock", return_value=("lock", 1001)) as config,
+              patch.object(STAGE, "supervised_deploy") as deploy,
+              patch.object(STAGE, "deployment_event") as emit):
+            STAGE.main()
+            self.assertEqual(len(emit.call_args_list), 1)
+            emit.reset_mock()
+            deploy.side_effect = fail
+            with self.assertRaises(subprocess.CalledProcessError) as failed:
+                STAGE.main()
+            self.assertIs(failed.exception, error)
+            emit.assert_called_with(f"gway_mcp_failure_v1 {attempt} {self.sha} ansible exit_2", 3)
+            self.assertNotIn("private", str(emit.call_args_list))
+            config.side_effect = PermissionError("private path")
+            with self.assertRaises(PermissionError):
+                STAGE.main()
+            emit.assert_called_with(f"gway_mcp_failure_v1 {attempt} {self.sha} configuration permission", 3)
+            emit.reset_mock()
+            os.environ["GWAY_MCP_TRANSACTION_ATTEMPT"] = "invalid"
+            with self.assertRaises(PermissionError):
+                STAGE.main()
+            emit.assert_not_called()
+
+    def test_selected_journal_receipt_is_scoped_and_nonblocking(self):
+        import socket
+        path = str(self.root / "socket")
+        attempt = "b" * 32
+        line = f"gway_mcp_failure_v1 {attempt} {self.sha} publication exit_1"
+        with (patch.object(STAGE, "DEPLOY_SOCKET", path),
+              patch.dict(os.environ, {"GWAY_MCP_DEPLOY_EVENTS": "1", "GWAY_MCP_TRANSACTION_ATTEMPT": attempt}),
+              patch.object(socket, "socket") as factory):
+            client = factory.return_value.__enter__.return_value
+            STAGE.deployment_event("raw\nprivate")
+            STAGE.deployment_event(line, 3)
+            factory.assert_called_once_with(socket.AF_UNIX, socket.SOCK_DGRAM)
+            client.setblocking.assert_called_once_with(False)
+            client.sendto.assert_called_once_with(
+                f"PRIORITY=3\nSYSLOG_IDENTIFIER=gway-mcp-deploy\nMESSAGE={line}\n".encode(), path)
+            client.sendto.side_effect = [BlockingIOError(), None]
+            self.assertFalse(STAGE.deployment_event(line, 3))
+            client.sendto.assert_called_with(
+                f"PRIORITY=3\nSYSLOG_IDENTIFIER=gway-mcp-deploy\nMESSAGE=gway_mcp_fallback_v1 {attempt} {self.sha} publication exit_1\n".encode(),
+                "/run/systemd/journal/socket")
+        marker = f"gway_mcp_transaction {attempt} ansible"
+        task = "Journal exact releases and guard incompatible transitions"
+        rows = [f"gway_mcp_transaction {attempt} configuration", marker,
+                f"gway_mcp_task_v1 {attempt} task_failed {task}", line.replace("publication", "ansible")]
+        with (patch.object(STAGE, "DEPLOY_POLICY", Path(__file__)),
+              patch.object(STAGE.subprocess, "run", return_value=Mock(
+                  stdout="\n".join(json.dumps({"MESSAGE": line}) for line in rows))) as query):
+            self.assertEqual(STAGE.inspect_supervisor()["failures"],
+                             [{"task": task, "code": "task_failed"},
+                              {"revision": self.sha, "phase": "ansible", "code": "exit_1"}])
+            for call in query.call_args_list:
+                self.assertIn("--namespace=gway-mcp-deploy", call.args[0])
+                self.assertFalse(any(arg.startswith("--grep") for arg in call.args[0]))
+        mixed = [json.dumps({"MESSAGE": line, "_SYSTEMD_INVOCATION_ID": str(i) * 32})
+                 for i, line in enumerate(rows)]
+        self.assertNotIn("failures", STAGE.selected_supervisor(mixed))
+        with self.assertRaises(ValueError):
+            STAGE.supervisor_evidence(rows, "c" * 32, set())
+
+    def test_selected_journal_loss_blocks_admission_and_preserves_ansible_error(self):
+        attempt = "c" * 32
+        env = {"GWAY_MCP_DEPLOY_EVENTS": "1", "GWAY_MCP_TRANSACTION_ATTEMPT": attempt}
+        error = subprocess.CalledProcessError(2, ["private fixture"])
+        with (patch.dict(os.environ, env),
+              patch("sys.argv", ["stage", "--supervised-deploy", "--revision", self.sha]),
+              patch.object(STAGE, "configured_deployment_lock", return_value=("lock", 1001)) as config,
+              patch.object(STAGE, "supervised_deploy") as deploy,
+              patch.object(STAGE, "send_event", side_effect=FileNotFoundError()) as send):
+            with self.assertRaises(RuntimeError):
+                STAGE.main()
+            config.assert_not_called()
+            deploy.assert_not_called()
+            self.assertEqual(send.call_args_list[1].args,
+                             ("/run/systemd/journal/socket", f"gway_mcp_transport_v1 {attempt} configuration", 3))
+            send.reset_mock()
+            send.side_effect = [None, None, OSError(), None]
+
+            def fail(*args):
+                STAGE.supervisor_phase("ansible")
+                raise error
+
+            deploy.side_effect = fail
+            with self.assertRaises(subprocess.CalledProcessError) as failed:
+                STAGE.main()
+            self.assertIs(failed.exception, error)
+            send.assert_called_with("/run/systemd/journal/socket",
+                                    f"gway_mcp_fallback_v1 {attempt} {self.sha} ansible exit_2", 3)
+            self.assertNotIn("private", str(send.call_args_list))
+
     def test_supervisor_phase_only_emits_fixed_scoped_markers(self):
         from contextlib import redirect_stdout
         from io import StringIO

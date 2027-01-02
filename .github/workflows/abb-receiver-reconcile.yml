@@ -14,7 +14,7 @@ on:
         required: true
         type: string
       arthexis_revision:
-        description: Exact currently declared Arthexis main revision
+        description: Exact currently declared Arthexis revision
         required: true
         type: string
       reports_revision:
@@ -60,7 +60,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$REVIEWED_REVISION" = "$GITHUB_SHA"
           test "$(gh api repos/arthexis/gway-remote/branches/main --jq .commit.sha)" = "$GITHUB_SHA"
-          test "$(gh api repos/arthexis/arthexis/branches/main --jq .commit.sha)" = "$ARTHEXIS_REVISION"
+          # The installed pin can precede main during a provider protocol upgrade.
+          gh api "repos/arthexis/arthexis/compare/$ARTHEXIS_REVISION...main" |
+            jq -e '.status == "ahead" or .status == "identical"' >/dev/null
           if [[ "$MODE" == receiver-apply ]]; then
             [[ "$PLAN_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]] || exit 2
             workflow_id="$(gh api repos/arthexis/gway-remote/actions/workflows/abb-receiver-reconcile.yml --jq .id)"

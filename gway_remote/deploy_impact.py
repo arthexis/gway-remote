@@ -171,6 +171,7 @@ ARTHEXIS_ABB_DELIVERY_PATHS = frozenset({
     "tests/deployment/test_arthexis_ingress.py",
     "deploy/abb/arthexis.yml",
     "deploy/abb/arthexis-activate.py",
+    "deploy/abb/arthexis-acquire.sh",
     "deploy/abb/arthexis-drive.yml",
     "deploy/abb/arthexis-drive.socket",
     "deploy/abb/arthexis-drive@.service",

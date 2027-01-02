@@ -5,6 +5,7 @@ import re
 import subprocess
 
 from .reconcile import TARGETS
+from .deployment_source import repository_name as _repository
 
 _NAMES = {"lcd_sound": "gway-lcd-sound", "agentops": "gway-agent-ops",
           "ocpp_reports": "ocpp-reports", "ocpp_csms": "ocpp-csms",
@@ -115,8 +116,33 @@ def _time(value):
             pass
 
 
-def progress(application, revision, receipt, *, code=None, synchronous=False):
-    """Project only correlated receipts. Legacy runner success alone is unverified."""
+def _full_revision(value):
+    value = _revision(value)
+    return value if value and len(value) == 40 else None
+
+
+def _launcher_uid(value):
+    # A numeric effective identity of the local launcher, not an OAuth subject
+    # or an assertion about privilege changes inside the product installer.
+    return value if type(value) is int and 0 <= value < 2**32 - 1 else None
+
+
+def progress(application, revision, receipt, *, code=None, synchronous=False,
+             selected_revision=None, selected_repository=None):
+    """Project only correlated receipts. No repository selection grants execution."""
+    legacy_repository = _repository(_REPOS.get(_NAMES.get(application, application)))
+    repository = (_repository(selected_repository) if selected_repository is not None
+                  else legacy_repository)
+    repository_source = ("request" if selected_repository is not None and repository else
+                         "legacy" if repository else "unknown")
+    observed_repository = _repository(receipt.get("repository"))
+    repository_conflict = (
+        (selected_repository is not None and not repository)
+        or ("repository" in receipt and
+            (not observed_repository or observed_repository != repository))
+    )
+    repository_match = ("exact" if repository and observed_repository == repository else
+                        "mismatch" if repository_conflict else "unknown")
     state = receipt.get("state")
     phase = receipt.get("phase")
     if phase not in _PHASES:
@@ -138,6 +164,21 @@ def progress(application, revision, receipt, *, code=None, synchronous=False):
     end = times.get("finished_at")
     observed = times.get("observed_at")
     actual = _revision(receipt.get("installed_revision"))
+    selected = _full_revision(selected_revision if selected_revision is not None else revision)
+    # The caller supplies the immutable request selection, not the newest ref.
+    # During migration the legacy field remains a compatibility binding. If
+    # both exist they must agree; an explicit receipt binding must agree too.
+    selection_conflict = (
+        (revision is not None and _full_revision(revision) != selected)
+        or ("revision" in receipt and _full_revision(receipt["revision"]) != selected)
+    )
+    precision = ("full" if actual and len(actual) == 40 else
+                 "prefix" if actual and len(actual) == 12 else
+                 "development" if actual else "unknown")
+    match = ("unknown" if not selected or not actual else
+             "exact" if selected == actual else
+             "prefix_only" if precision == "prefix" and selected.startswith(actual)
+             else "mismatch")
     health = receipt.get("health")
     if type(health) is not bool:
         health = None
@@ -162,13 +203,20 @@ def progress(application, revision, receipt, *, code=None, synchronous=False):
                   or not times.get("activation_at") or not times.get("verification_at")
                   or not start <= times["activation_at"] <= times["verification_at"] <= observed)):
             reason = "verification_missing"
-        elif actual and revision and not (actual == revision or
-                                          len(actual) == 12 and revision.startswith(actual)):
+        elif repository_conflict:
+            result, reason = "unknown", "repository_mismatch"
+        elif selection_conflict or match == "mismatch":
             result, reason = "failed", "revision_mismatch"
         elif health is False:
             result, reason = "failed", "unhealthy"
-        elif (actual and len(actual) == 40 and actual == revision and health is True
-              and raw is None and not reason and not receipt.get("cleanup_pending")):
+        elif (match == "exact" and health is True
+              and raw is None and not reason and not receipt.get("cleanup_pending")
+              # When the old field is absent, a selected SHA alone is not a
+              # receipt. Require the existing correlated request observation.
+              and (revision is not None or receipt.get("revision") == selected)
+              # A repository not identified by the historical application
+              # binding needs independent matching identity in the receipt.
+              and (repository == legacy_repository or repository_match == "exact")):
             result, action = "verified", "none"
         else:
             reason = "verification_missing"
@@ -195,8 +243,11 @@ def progress(application, revision, receipt, *, code=None, synchronous=False):
         delta = ((end or datetime.now(timezone.utc)) - start).total_seconds()
         if delta >= 0:
             elapsed = int(delta * 1000)
-    return {"repository": _REPOS.get(_NAMES.get(application, application)),
-            "authorized_revision": revision, "installed_revision": actual,
+    return {"repository": repository, "repository_source": repository_source,
+            "observed_repository": observed_repository, "repository_match": repository_match,
+            "authorized_revision": revision, "selected_revision": selected,
+            "installed_revision": actual, "installed_revision_precision": precision,
+            "revision_match": match, "launcher_uid": _launcher_uid(receipt.get("launcher_uid")),
             "health": health, "phase": phase, "outcome": result,
             "reason": reason, "next_action": action, "mutated": mutated,
             "retry_eligible": result == "deferred" and mutated is False,
@@ -223,6 +274,9 @@ def public_receipt(receipt):
             result[key] = receipt[key]
     if "exit_code" in receipt and type(receipt["exit_code"]) in (int, type(None)):
         result["exit_code"] = receipt["exit_code"]
+    uid = _launcher_uid(receipt.get("launcher_uid"))
+    if uid is not None:
+        result["launcher_uid"] = uid
     if receipt.get("recorded_state") in ("accepted", "running"):
         result["recorded_state"] = receipt["recorded_state"]
     if re.fullmatch("[0-9a-f]{64}", str(receipt.get("declaration_sha256"))):
@@ -232,10 +286,12 @@ def public_receipt(receipt):
     return result
 
 
-def batch_progress(name, sha, started, status, observed=None, *, reason=None):
+def batch_progress(name, sha, started, status, observed=None, *, reason=None, launcher_uid=None,
+                   selected_repository=None):
     """The synchronous appliance workflow uses its own run identity and owner lock."""
     run_id = os.environ.get("GITHUB_RUN_ID", "")
     record = {"started_at": started, "finished_at": stamp(), **(observed or {})}
+    record["launcher_uid"] = launcher_uid if status != "blocked" else None
     if status == "blocked":
         record.update(state="rejected", phase="preflight", reason=reason or "preflight", mutated=False)
     elif status == "failed":
@@ -250,4 +306,5 @@ def batch_progress(name, sha, started, status, observed=None, *, reason=None):
     return {"node": "gway-001", "workflow_attempt": attempt if re.fullmatch(
         r"[1-9][0-9]{0,9}", attempt) else None, "workflow_run_id": run_id if re.fullmatch(
         r"[1-9][0-9]{0,19}", run_id) else None,
-        **progress(name, sha if status != "blocked" else None, record, synchronous=True)}
+        **progress(name, sha if status != "blocked" else None, record, synchronous=True,
+                   selected_revision=sha, selected_repository=selected_repository)}

@@ -1,7 +1,7 @@
 {
   "--help": {
     "code": 0,
-    "stdout_sha256": "bb5b3f9ee4012dba49bfd6e2c62d2f57cea4b92a49bf794293597b719fab136a",
+    "stdout_sha256": "62ceaeb3b60fe917977445217af7577cfbb95315b1f0877268c7e284730211ed",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "bearer --help": {

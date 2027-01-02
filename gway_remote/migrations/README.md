@@ -35,3 +35,46 @@ and an authorized maintenance window. It refuses live bootstrap sessions, backs 
 and verifies the old ledger, preserves all historical session rows, and checks the
 additive schema. Read-only preflights block activation without the catalog.
 This remains a draft and must not be deployed before independent review.
+
+### Explicit Watchtower runner maintenance
+
+The normal backend deployment continues to refuse an unmigrated ledger. The
+separate `watchtower-enrollment-migrate.yml` manual workflow requires the
+exact protected and CI-reviewed main SHA and an explicit `apply_migrations`
+input. The Watchtower runner holds the existing deployment lock, checks
+protected storage and readiness before stopping only the enrollment owner,
+then rechecks readiness. The individual 001 and 002 SQL files and migration
+playbooks remain separate; the narrow release maintenance executes their
+existing transactional steps in a single SQLite write transaction on the same
+ledger, with one verified pre-release backup. This closes the inter-migration
+writer window, and a failure rolls back both. Active bootstrap sessions and
+pending lifecycle operations are never cancelled. The owner is refreshed and
+started only after both schemas are current and the installed package matches
+the reviewed revision. Before stopping it, maintenance installs a persistent,
+root-owned, self-blocking systemd drop-in with a condition that prevents owner
+start on reboot while the fence exists. A pre-existing fence refuses admission.
+Only after verifying the new package, launcher, schema and inactive owner does
+maintenance remove the fence, reload systemd and start the service. An abrupt
+interruption after the SQLite commit cannot start the older owner. Recovery starts the previous owner exclusively when
+the original schema is proven intact and neither migration nor refresh has been attempted. Otherwise stop
+and review the retained backup; never replay or start incompatible old code. Verify the actual migration job and service status before the
+separate ordinary backend rollout; the workflow is not an automatic deploy.
+
+### Source shape inspection (#1368)
+
+For the first rollout, dispatch the existing maintenance workflow with
+`inspect_schema=true`, `apply_migrations=false` and the exact reviewed main
+SHA. The admitted read-only job returns known column names, unknown-column
+count, schema-only SHA-256 fingerprints, readiness, package/owner metadata and
+fence availability. It never prints enrollment row values, raw DDL or credentials,
+stops services, creates backups, or writes to SQLite. Do not apply on an
+unrecognized report or an unexplained installed-package inventory difference.
+
+A legacy source matching the pre-Windows 13-column definitions and original
+PK/UNIQUE/FK metadata emitted by 8463712 may need
+`000_pre_windows_bootstrap_session.sql`, the historical nullable
+`windows_public_key TEXT` addition. It runs only for that exact recognized
+source inside the same protected release transaction before 001 and 002;
+the original backup retains the older schema. A 14-column legacy source skips
+000. Unknown or partial schemas still fail closed. A separate observed
+inspection and review of its source evidence precede the apply dispatch.

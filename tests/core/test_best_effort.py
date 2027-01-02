@@ -62,6 +62,9 @@ class BestEffortTests(unittest.TestCase):
         self.assertEqual(first["decision"], "completed")
         self.assertEqual(second["decision"], "completed")
         self.assertEqual(self.calls, [name for name, _ in TARGETS] * 2)
+        for row in first["results"] + second["results"]:
+            self.assertEqual(row["progress"]["repository"], dict(TARGETS)[row["name"]])
+            self.assertEqual(row["progress"]["repository_source"], "request")
 
     def test_manual_all_failure_identifies_component_and_continues(self):
         result = execute(self.client, NOW, self.installers(("ocpp-reports",)), self.path, deploy_all=True)

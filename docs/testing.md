@@ -33,6 +33,11 @@ GWAY_FULL_TESTS=1 python3 -m pytest tests -m ci_integration -v
 
 Do not change sandbox permissions or use live infrastructure to satisfy test
 prerequisites. Dedicated CI jobs continue to exercise optional fixtures.
+The full Python 3.12 matrix retains exact discovery occurrence coverage and
+keeps integration mode enabled across all three shards. Cross-revision
+admission/rollback regressions remain available in their isolated,
+explicitly opt-in test; retiring the historic benchmark/soak harness does
+not retire those boundary checks.
 
 
 Before a structural refactor, record the baseline with:

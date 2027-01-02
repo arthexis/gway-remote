@@ -308,6 +308,12 @@ def serve_one(raw, *, jobs=None, hostname=None, trusted_relay=False):
                                             started=protocol_started, error=exc)
                     if exc.code == "provider_timeout":
                         return {"node": host, "request_id": rid, "error": "provider_timeout"}
+                # A known failure on an authenticated read has no write
+                # outcome to reconcile. Return a node/request-bound safe
+                # code rather than an indistinguishable nonzero SSH exit.
+                if (trusted_relay is True and op == "provider_read"
+                        and exc.code in ("provider_unavailable", "provider_timeout")):
+                    return {"node": host, "request_id": rid, "error": exc.code}
                 raise
             if deadline is not None:
                 _provider_relay_receipt(rid, operation, "returned", started=protocol_started)

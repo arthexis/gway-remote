@@ -42,9 +42,6 @@
             assert marker.read_text().strip() == revision
             assert subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"],
                                            text=True, timeout=10).strip() == revision
-            assert subprocess.check_output(["git", "ls-remote", "--exit-code",
-                "https://github.com/arthexis/arthexis.git", "refs/heads/main"],
-                text=True, timeout=30).split() == [revision, "refs/heads/main"]
             spec = importlib.util.spec_from_file_location("activation", helper)
             activation = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(activation)
@@ -54,4 +51,11 @@
           - "{{ playbook_dir }}/arthexis-activate.py"
       changed_when: false
     - name: Reconcile only the verified provider manifest
-      ansible.builtin.include_tasks: arthexis-drive.yml
+      ansible.builtin.stat:
+        path: "{{ source }}/scripts/publications-provider-bridge.py"
+      register: publications_bridge
+    - ansible.builtin.include_tasks: arthexis-drive.yml
+      when: not publications_bridge.stat.exists
+    - ansible.builtin.command:
+        argv: [/usr/bin/python3, "{{ playbook_dir }}/arthexis-activate.py", "{{ arthexis_revision }}", --provider-only]
+      when: publications_bridge.stat.exists

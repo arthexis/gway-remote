@@ -2,12 +2,10 @@
 
 Only the owner can start Reconcile Arthexis main on ABB from GitHub Actions
 on the Remote main branch. The historical filename is retained for existing
-dispatch clients. There is no scheduled reconciliation. Merging Arthexis
-runs hosted CI without requesting deployment. A manual dispatch admits
-only the current exact SHA with all four successful push workflows. A newer main supersedes an older one;
-the workflow does not install stale intermediate revisions.
-
-Hosted CI admission stays on GitHub. The deployment lane runs directly
+dispatch clients. There is no scheduled reconciliation. CI belongs to pull requests. A manual deployment resolves the official
+Arthexis main SHA and checks it again on the runner before staging. A changed
+head fails the request explicitly. No push run, expiring CI evidence, extra
+approval, or automatic retry is required. The deployment lane runs directly
 on the `ocpp-abb-1` Linux X64 runner as the existing ABB owner account,
 with no gway-001 or SSH hop. Staging changes only the Arthexis pin, preserving the existing Reports
 declaration even when its upstream changes. Existing shared locks,
@@ -18,12 +16,23 @@ activation journal and active release before any manual recovery.
 
 Ordinary deployments of already-active healthy revisions are no-ops. A successful rollout
 requires exact activation, local health and unchanged OCPP service
-process identities. The canonical activation recipe provides a SQLite
-backup and rollback; a pending activation blocks subsequent deployments.
+process identities. The admitted Arthexis source provides its own `bootstrap/prepare-production-bundle.sh`
+and autonomous `deploy.sh install-local`. Remote only acquires the exact
+reviewed source, calls the product preparation hook and invokes that
+installer. The previous redundant unprivileged Arthexis clone is removed;
+the root-owned acquisition still independently checks the exact authorized
+revision and clean checkout. Reports retains its existing independent path.
+The product owns SQLite custody, native Ansible, and rollback;
+a pending activation blocks subsequent deployments. Older releases lacking
+the product preparation hook are not normal deployment candidates.
 No DNS, ingress, runner registration, provider activation or new secrets.
 
 Use an owner-only dispatch with `preview_only=true` and no recovery inputs
-to verify the local route without staging or changing anything. See
+to verify the local route without staging or changing anything. For normal
+4.x activation the existing read-only postflight summarizes the application-owned
+controller receipt and typed migration results without emitting raw paths,
+digests, configuration, or database rows. An unavailable/legacy receipt is
+not evidence of success or failure. See
 [ABB-local deployments](../abb-direct-deploy.md) for the cutover sequence.
 
 ## Persistent email and default administrator
@@ -73,14 +82,14 @@ is a diagnostic, not an application readiness gate.
 ## Explicit recovery of a clean failed deployment
 
 A failed ordinary attempt is never automatically replayed. After reviewing
-the cause, confirm the exact current Arthexis main pin has green hosted CI,
+the cause, confirm the intended Arthexis main SHA,
 the previous release remains healthy, the activation journal is absent,
 and the failed broker receipt has verified cleanup. Correct and review the
 GWay installer through its ordinary PR process.
 
 The existing owner-only workflow dispatch accepts an optional
 `retry_failed_request` containing the exact 32-hex predecessor receipt ID.
-It must be in the deterministic chain for the admitted current Arthexis
+It must be in the deterministic chain for the requested current Arthexis
 revision, terminal failed with a nonzero exit code and verified cleanup.
 The new ID is derived from the application revision and predecessor; repeated
 dispatches of the same predecessor reconcile the existing child, never
@@ -88,11 +97,11 @@ launch it twice. A subsequent manual run observes the latest recorded
 attempt without automatically initiating another. Uncertain or independent
 same-revision receipts require reconciliation instead.
 
-Only for this explicit retry, the root-owned staging script may replace
-`arthexis.yml` for the same pin, after preserving the old bytes in
-`.failed-<request-id>.arthexis.yml`. All other pinned assets must be identical.
-A differing archive, activation pending marker, changed pin or existing
-child receipt blocks restaging. Reports recipes and policy are preserved.
+Retries require identical pinned runner and acquisition assets. The legacy
+playbook replacement route is retired; do not modify an old same-revision
+recipe to repair the application. Review a corrected application revision
+and request a new deployment. A pending activation marker, changed pin or
+existing child receipt blocks restaging. Historical evidence remains intact. Reports recipes and policy are preserved.
 The installer still rejects incomplete application releases; this is not a
 mechanism for bypassing activation recovery or changing historical receipts.
 
@@ -114,8 +123,8 @@ If activation has succeeded but post-activation discovery failed, retain
 both the deployment receipt and activation backup. After correcting the
 installer contract, the owner may dispatch the existing main-only workflow
 with `reconcile_active_provider=true` and no `retry_failed_request`. This
-requires the exact admitted application main already active, a complete
-root-owned release, correct Git identity, a healthy process and loopback
+is a metadata-only operation. It takes the effective SHA from the unchanged
+active pointer under both owner locks. It requires a complete root-owned release, correct Git identity, a healthy process and loopback
 listener, and drained deployment receipts (verified cleanup for failed
 attempts of that revision). It holds the ordinary ABB reconciliation and
 deployment locks, clones the reviewed GWay main, and runs only the provider
@@ -123,6 +132,30 @@ reconciliation playbook. The already running private socket is verified,
 not reinstalled or restarted. No release staging, migration, backup,
 application restart, broker accept or receipt rewrite is needed.
 OCPP and Arthexis process identity must remain unchanged.
+
+Merge the manual workflow first, then remove the Arthexis main push jobs.
+Neither change requires a Remote runtime upgrade. Both deployment and
+metadata-only reconciliation still write and verify the original four fields.
+The executable must be /opt/arthexis/releases/<revision>/source/scripts/drive-provider-bridge.py
+with exactly that path as the sole argv entry and the matching lowercase
+40-character revision. A current path with a revision is invalid.
+
+In a later authorized Remote rollout, install and verify the dual reader.
+Only then switch publication and both readbacks together in a separate change
+to the three-field form without revision. Do not probe or fall back at runtime.
+Only arthexis.json accepts the exact source_id arthexis, executable
+/opt/arthexis/current/scripts/drive-provider-bridge.py and its singleton argv.
+Discovery checks the root-owned pointer, completion marker and release tree
+and constructs the same SHA-pinned runtime registration as before. Legacy
+pinned manifests remain readable. Other providers keep their existing format.
+Never roll the reader back while the stable form is installed.
+
+Only the explicit provider operation selects the installed revision. No retry, preview
+or Intercaller combination is valid. Deployments still verify the exact main revision twice. Block pending cleanup without finalizing any receipts. The GitHub
+Actions log already shows the effective application SHA in
+ARTHEXIS_PROVIDER_RECONCILED or ARTHEXIS_MAIN_DEPLOYMENT_ACCEPTED.
+GITHUB_SHA identifies the Remote recipe. Keep existing broker receipts
+for uncertainty handling. There is no additional deployment log.
 
 The installer validates the live catalog schema and the federated receiver enforces the installed provider’s scope ceiling. Individual tool additions and removals do not require a Remote release.
 The provider owns its webhook operation names and contracts. Its release
@@ -165,3 +198,26 @@ ARTHEXIS_INTERCALLER_ACCEPTED with both repository revisions. Confirm
 the public homepage and /1967, then run a real example on /intercal and
 /uranus in Chromium. A green local route probe alone cannot certify
 browser execution or the external proxy.
+
+## 4.0 transition candidate (arthexis/arthexis#983 and #992)
+
+The existing manual workflow, pin, broker and systemd recipe supply the
+activation request. There is no new dispatch input. A 4.x target with a
+generation 2 before-image automatically enters the offline preparation
+command from arthexis/arthexis#997. The child runs as the application user
+with an isolated input and output mount, no runtime environment files or
+network. The controller binds the receipt and all four evidence files,
+checks the original again and installs a separate copy. Fresh and generation
+4 targets use ordinary migrations. The legacy recipe remains for 2.x.
+
+The private installation reservation is /var/lib/arthexis-backups/transition-v4.
+Do not remove it to retry an interrupted operation. Preserve the before-image,
+activation journal, manifest and broker receipt for explicit reconciliation.
+Before service startup the previous release can be restored under the fence.
+After startup might have admitted a write, preserve both stores and recover
+forward. Never feed a failed or uncertain request back into automatic import.
+
+Do not dispatch this candidate until independent service/cgroup evidence,
+systemd mount isolation, the publications registration and access handoff,
+and pre/post-start recovery have passed the #983 acceptance review. Legacy
+manifest cleanup must not withdraw a provider during that handoff.

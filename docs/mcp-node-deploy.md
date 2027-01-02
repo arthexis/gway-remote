@@ -4,6 +4,34 @@ This document describes the **integration branch** contract, not a completed
 production rollout. The existing MCP names `node_deploy_preview`,
 `node_deploy`, `node_deploy_status` and `workspace_inspect` remain stable.
 
+## Repository-neutral source selection (#1396, block 1)
+
+The reusable read-only source resolver is independent of application aliases
+and the deployment inventory. It receives an existing authenticated GitHub
+read client, accepts a canonical GitHub owner/name, and returns repository ID,
+resolved ref and exact commit SHA. It never contacts a supplied URL, checks out
+a repository, registers a provider or starts a worker. A successful lookup is
+not admission or proof of installation.
+
+Selection is explicit:
+
+- `default` or `latest`: resolve the repository's actual default branch once.
+- `branch`: resolve an exact branch (including slash-delimited names).
+- `tag`: resolve an exact lightweight/annotated tag to its commit; bounded peel.
+- `commit`: verify a complete commit SHA belongs to the selected repository.
+
+Malformed selectors, conflicting identity or a denied/unavailable source
+produce no successful selection. Repository identity is checked before and
+after the lookup, and the returned commit is fixed for the request. The
+existing deployment broker and its admission policy are not altered by this
+read-only component.
+
+Block 2 is separate: follow Remote Rust's product-owned provider registration
+contract so trusted installed packages can register metadata locally through
+a standard provider interface. Registration records installed state rather than
+granting remote execution authority; the local installer identity, package
+provenance, transport permission and independent receipt remain distinct.
+
 ## Deployment authorization (integration #534)
 
 An enabled, independently attested node and an installed provider declaration
@@ -226,7 +254,9 @@ checks. Only an owned, correlated status may report an absent node receipt.
 An inaccessible Watchtower ID is still denied.
 
 The additive progress object accompanies the legacy status/result. It reports
-repository (null for unmapped providers), authorized_revision, installed_revision,
+repository (resolved request owner/name or historical mapping), repository_source,
+observed_repository, repository_match, authorized_revision, selected_revision,
+installed_revision, installed_revision_precision, revision_match, launcher_uid,
 health, phase, outcome, reason, next_action, retry_eligible, mutated, timestamps
 and elapsed_ms. Times are UTC observations on one host. Elapsed time covers
 receipt creation through terminal publication, including cleanup and any delay
@@ -246,7 +276,27 @@ installer-internal step is inferred.
 
 The durable state succeeded still denotes runner exit zero. Use progress.outcome
 for verification. A short release prefix, missing probe, moving pointer or
-legacy receipt cannot verify an exact SHA. Health is a snapshot at observed_at,
+legacy receipt cannot verify an exact SHA. The selected revision is the resolved
+full SHA; a blocked workflow may still identify it without acquiring authorization
+(the legacy authorized_revision remains null). Observed revision precision is
+full, prefix, development or unknown; revision_match is exact, prefix_only,
+mismatch or unknown, and never substitutes for the independent health/cleanup
+verification. Terminal verification uses the immutable selected SHA, not a
+later resolution of main. Legacy and selected fields, when both present, and
+any explicit receipt revision must agree. Without the legacy field, a matching
+correlated receipt revision is required; a selected SHA by itself proves
+nothing. The report can represent a canonical repository identity independent of
+application aliases. Existing typed receipts retain their historical mapping; the
+existing appliance workflow passes its resolved owner/name directly. A malformed
+explicit identity or contradictory repository evidence cannot be verified; an
+unmapped repository requires matching independent repository observation to
+verify. Absence of an observed repository is not inferred as a match.
+This changes evidence interpretation only, not execution admission.
+The launcher_uid is the effective local numeric UID at the
+installer invocation boundary, not a claim about subprocess privilege changes.
+Prior receipts without this observation retain null; no account is inferred
+from the current node or transport. These additive fields neither change
+admission nor authorize another repository or revision (#1396). Health is a snapshot at observed_at,
 not a live guarantee. For on-demand tools the probe checks executable readiness.
 A changed active pointer proves a mutation. Equal pointers cannot rule out
 other writes, so mutated remains null in that case. False means the installer

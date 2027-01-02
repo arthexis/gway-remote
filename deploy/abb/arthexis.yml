@@ -287,8 +287,12 @@
     - name: Reconcile Drive provider with the accepted release
       ansible.builtin.include_tasks: arthexis-drive.yml
       when: drive_bridge.stat.exists
+    - name: Detect the separate publications handoff before legacy cleanup
+      ansible.builtin.stat:
+        path: "{{ source }}/scripts/publications-provider-bridge.py"
+      register: publications_bridge
     - name: Withdraw stale Drive manifest for a release without Drive
       ansible.builtin.file:
         path: /etc/gway-mcp-providers/arthexis.json
         state: absent
-      when: not drive_bridge.stat.exists
+      when: not drive_bridge.stat.exists and not publications_bridge.stat.exists

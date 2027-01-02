@@ -1,0 +1,50 @@
+"""Read-only local provider manifest preflight, no runtime registration."""
+import json
+import os
+import stat
+import sys
+import time
+
+
+def register(subparsers, names):
+    topic = subparsers.add_parser("provider", help="Validate provider installation metadata locally")
+    actions = topic.add_subparsers(dest="provider_action", required=True)
+    check = actions.add_parser("validate", help="Check structure only; no execution or registration")
+    check.add_argument("manifest", nargs="?", help="Manifest file or - for stdin")
+    check.add_argument("--manifest", dest="manifest_flag")
+    check.add_argument("-j", "--json", action="store_true")
+    check.add_argument("-M", "--no-mutate", action="store_true")
+    check.add_argument("-t", "--timed", action="store_true")
+
+
+def dispatch(args, parser):
+    if args.command != "provider":
+        return False
+    from ..provider_manifest import LIMIT, validate
+    start = time.monotonic()
+    try:
+        if (args.manifest is None) == (args.manifest_flag is None):
+            raise ValueError("one manifest required")
+        name = args.manifest or args.manifest_flag
+        if name == "-":
+            raw = sys.stdin.buffer.read(LIMIT + 1)
+        else:
+            # Do not follow supplied symlinks, FIFOs or devices.
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size > LIMIT:
+                    raise ValueError("invalid manifest input")
+                raw = stream.read(LIMIT + 1)
+        result = validate(raw)
+        if args.json:
+            print(json.dumps(result, sort_keys=True))
+        else:
+            print(f"Provider {result['source_id']}: structure valid, "
+                  f"{result['tool_count']} tools. Artifact not checked; not registered.")
+    except (OSError, ValueError, TypeError, AttributeError):
+        parser.exit(2, "gway-remote: invalid provider manifest\n")
+    finally:
+        if args.timed:
+            print(f"provider validate: {time.monotonic() - start:.3f}s", file=sys.stderr)
+    return True

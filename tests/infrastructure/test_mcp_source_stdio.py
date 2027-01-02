@@ -1,3 +1,4 @@
+import json
 import os
 import pwd
 import sys
@@ -55,6 +56,25 @@ class StdioSourceTests(unittest.TestCase):
         self.assertEqual([t["name"] for t in tools], ["ping"])
         result = call_source_tool(self.registration, "ping", {}, tools[0])
         self.assertEqual(result["content"][0]["text"], "pong")
+
+    def test_matching_rpc_errors_are_sanitized(self):
+        path = Path(self.registration.argv[-1])
+        for rpc_code, expected in ((-32602, "provider_invalid_arguments"),
+                                   (-32000, "provider_execution_failed")):
+            with self.subTest(rpc_code=rpc_code):
+                server = SERVER.replace(
+                    '        result = {"content": [{"type": "text", "text": "pong"}], "isError": False}',
+                    '        print(json.dumps({"jsonrpc": "2.0", "id": request["id"], '
+                    f'"error": {{"code": {rpc_code}, "message": "private", "data": "secret"}}}}), flush=True)\n'
+                    '        continue')
+                path.write_text(textwrap.dedent(server))
+                tools = list_source_tools(self.registration)
+                result = call_source_tool(self.registration, "ping", {}, tools[0])
+                self.assertTrue(result["isError"])
+                self.assertEqual(json.loads(result["content"][0]["text"]),
+                                 {"error": expected, "retryable": False})
+                self.assertNotIn("private", str(result))
+                self.assertNotIn("secret", str(result))
 
     def test_denies_unapproved_call(self):
         with self.assertRaises(SourceProtocolError):

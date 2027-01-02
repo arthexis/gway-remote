@@ -1,5 +1,6 @@
 """Hermetic deployment lifecycle across the typed gateway and disposable receipts."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -80,6 +81,8 @@ class ProgressTests(unittest.TestCase):
         first = self.service.deployment(**ARGS)
         self.assertEqual(first["progress"]["phase"], "queued")
         self.assertFalse(first["progress"]["mutated"])
+        self.assertEqual(first["progress"]["selected_revision"], SHA)
+        self.assertIsNone(first["progress"]["launcher_uid"])
         for error, reason in ((ConnectionError("/secret"), "connectivity"),
                               (subprocess.TimeoutExpired("/secret", 1), "timeout")):
             self.pinned.invoke.side_effect = error
@@ -92,9 +95,14 @@ class ProgressTests(unittest.TestCase):
         terminal = self.poll()
         self.assertEqual(terminal["outcome"], "verified")
         self.assertEqual(terminal["installed_revision"], SHA)
+        self.assertEqual(terminal["installed_revision_precision"], "full")
+        self.assertEqual(terminal["revision_match"], "exact")
+        self.assertEqual(terminal["launcher_uid"], os.geteuid())
         self.assertTrue(terminal["health"] and terminal["mutated"])
         self.assertGreaterEqual(terminal["elapsed_ms"], 0)
         self.assertEqual(terminal["repository"], "arthexis/ocpp-reports")
+        self.assertEqual(terminal["repository_source"], "legacy")
+        self.assertEqual(terminal["repository_match"], "unknown")
         with patch.object(broker, "_write_receipt") as write, \
                 patch.object(self.ledger, "record_result_state") as update, \
                 patch.object(evidence, "observe") as probe:
@@ -106,6 +114,24 @@ class ProgressTests(unittest.TestCase):
         self.spawn.assert_called_once()
         self.service.deployment_preview.assert_called_once()
 
+    def test_status_retains_original_selection_when_live_declaration_moves(self):
+        self.service.deployment(**ARGS)
+        self.work()
+        original = self.poll()
+        # The deployment declaration and preview now represent a new release.
+        # Status must not re-resolve it or overwrite the settled receipt.
+        newer = "f" * 40
+        declaration = self.opts["resolve"](APP)
+        self.opts["resolve"] = lambda _: {**declaration, "revision": newer}
+        self.service.deployment_preview.return_value = {"revision": newer}
+        with patch.object(broker, "_write_receipt") as write:
+            self.assertEqual(self.poll(), original)
+            write.assert_not_called()
+        self.assertEqual(original["selected_revision"], SHA)
+        self.assertEqual(original["revision_match"], "exact")
+        self.service.deployment_preview.assert_called_once()
+        self.spawn.assert_called_once()
+
     def test_mismatched_active_revision_never_overwrites_authorized_pin(self):
         self.service.deployment(**ARGS)
         self.work("f"*40)
@@ -113,6 +139,8 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual((result["outcome"], result["reason"]), ("failed", "revision_mismatch"))
         self.assertEqual(result["authorized_revision"], SHA)
         self.assertEqual(result["installed_revision"], "f"*40)
+        self.assertEqual(result["selected_revision"], SHA)
+        self.assertEqual(result["revision_match"], "mismatch")
 
     def test_failed_installer_does_not_become_verified(self):
         self.service.deployment(**ARGS)
@@ -130,6 +158,7 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual((result["outcome"], result["reason"]), ("deferred", "capacity"))
         self.assertFalse(result["mutated"])
         self.assertTrue(result["retry_eligible"])
+        self.assertIsNone(result["launcher_uid"])
         self.assertEqual(evidence.failure(BlockingIOError()), "reservation")
         self.assertEqual(evidence.failure(FileNotFoundError()), "dependency")
         self.assertEqual(evidence.failure(PermissionError()), "permission")
@@ -207,6 +236,105 @@ class ProgressTests(unittest.TestCase):
                     "installed_revision": observed, "health": health, "observed_at": evidence.stamp()})
                 self.assertEqual(result["outcome"], outcome)
                 self.assertEqual((result["workflow_run_id"], result["workflow_attempt"]), ("123", "2"))
+
+    def test_blocked_selection_is_not_authorization_or_invocation(self):
+        result = evidence.batch_progress("gway-lcd-sound", SHA, evidence.stamp(),
+                                         "blocked", reason="dependency")
+        self.assertEqual(result["selected_revision"], SHA)
+        self.assertIsNone(result["authorized_revision"])
+        self.assertIsNone(result["launcher_uid"])
+        self.assertEqual(result["revision_match"], "unknown")
+
+    def test_terminal_outcome_follows_correlated_immutable_selection(self):
+        start = "2026-01-01T00:00:00Z"
+        receipt = dict(state="succeeded", started_at=start, activation_at=start,
+                       verification_at=start, observed_at=start, finished_at=start,
+                       installed_revision=SHA, health=True, cleanup_verified=True,
+                       exit_code=0)
+        newer = "f" * 40
+        cases = (
+            (SHA, None, {}, "verified", "exact"),
+            (SHA, SHA, {"revision": SHA}, "verified", "exact"),
+            (SHA, newer, {"revision": newer}, "failed", "mismatch"),
+            (newer, SHA, {"revision": SHA}, "failed", "exact"),
+            (SHA, SHA, {"revision": newer}, "failed", "exact"),
+            (SHA, "not-a-revision", {}, "failed", "unknown"),
+            (None, SHA, {"revision": SHA}, "verified", "exact"),
+            (None, SHA, {}, "unknown", "exact"),
+            (None, SHA, {"revision": newer}, "failed", "exact"),
+            (None, SHA, {"revision": SHA, "cleanup_verified": False}, "unknown", "exact"),
+            (None, SHA, {"revision": SHA, "health": False}, "failed", "exact"),
+            (None, SHA, {"revision": SHA, "installed_revision": SHA[:12]}, "unknown", "prefix_only"),
+        )
+        for legacy, selection, changes, outcome, match in cases:
+            with self.subTest(legacy=legacy, selection=selection, changes=changes):
+                result = evidence.progress(APP, legacy, {**receipt, **changes},
+                                           selected_revision=selection)
+                self.assertEqual(result["outcome"], outcome)
+                self.assertEqual(result["revision_match"], match)
+                self.assertFalse(result["retry_eligible"])
+                if outcome == "verified":
+                    self.assertEqual(result["installed_revision"], result["selected_revision"])
+
+    def test_repository_neutral_read_only_evidence(self):
+        now = "2026-01-01T00:00:00Z"
+        repo = "example-org/example-app"
+        row = dict(state="succeeded", started_at=now, activation_at=now,
+                   verification_at=now, observed_at=now, finished_at=now,
+                   revision=SHA, installed_revision=SHA, health=True,
+                   cleanup_verified=True, exit_code=0, repository=repo)
+        report = evidence.progress("unmapped", None, row, selected_revision=SHA,
+                                   selected_repository=repo)
+        self.assertEqual(report["repository"], repo)
+        self.assertEqual(report["repository_source"], "request")
+        self.assertEqual(report["repository_match"], "exact")
+        self.assertEqual(report["outcome"], "verified")
+        for actual in (None, "another/repo", "https://secret.example/other",
+                       "../path"):
+            with self.subTest(actual=actual):
+                wrong = dict(row, repository=actual)
+                result = evidence.progress("unmapped", None, wrong, selected_revision=SHA,
+                                           selected_repository=repo)
+                self.assertNotEqual(result["outcome"], "verified")
+                self.assertFalse(result["retry_eligible"])
+                self.assertNotIn("secret.example", json.dumps(result))
+        for name in ("Example-Org/.github", "example-org/_private"):
+            named = evidence.progress("unmapped", None, dict(row, repository=name),
+                                      selected_revision=SHA, selected_repository=name)
+            self.assertEqual(named["repository"], name.lower())
+            self.assertEqual(named["outcome"], "verified")
+        result = evidence.progress("unmapped", None, {k: v for k, v in row.items()
+                                    if k != "repository"}, selected_revision=SHA,
+                                    selected_repository=repo)
+        self.assertEqual(result["outcome"], "unknown")
+        self.assertEqual(result["repository_match"], "unknown")
+
+    def test_invalid_explicit_repository_never_falls_back_to_legacy(self):
+        result = evidence.batch_progress("ocpp-reports", SHA, evidence.stamp(), "blocked",
+                                         selected_repository="https://secret.example/path")
+        self.assertIsNone(result["repository"])
+        self.assertEqual(result["repository_source"], "unknown")
+        self.assertEqual(result["outcome"], "rejected")
+        self.assertNotIn("secret.example", json.dumps(result))
+
+    def test_lcd_prefix_is_not_exact_or_verified(self):
+        start = evidence.stamp()
+        result = evidence.batch_progress("gway-lcd-sound", SHA, start, "installed", {
+            "installed_revision": SHA[:12], "health": True, "observed_at": evidence.stamp()
+        }, launcher_uid=1000)
+        self.assertEqual(result["installed_revision"], SHA[:12])
+        self.assertEqual(result["selected_revision"], SHA)
+        self.assertEqual(result["installed_revision_precision"], "prefix")
+        self.assertEqual(result["revision_match"], "prefix_only")
+        self.assertEqual(result["outcome"], "unknown")
+        self.assertEqual(result["launcher_uid"], 1000)
+
+    def test_legacy_and_invalid_uid_remain_unknown(self):
+        for uid in (None, True, -1, 2**32, "1000", "private"):
+            row = {"state": "succeeded", "launcher_uid": uid}
+            self.assertIsNone(evidence.progress(APP, SHA, row)["launcher_uid"])
+            self.assertNotIn("launcher_uid", evidence.public_receipt(row))
+        self.assertEqual(evidence.public_receipt({"launcher_uid": 0})["launcher_uid"], 0)
 
     def test_pointer_change_invalidates_probe(self):
         with patch.object(evidence, "installed", side_effect=[SHA, "d"*40]), \

@@ -17,13 +17,12 @@ on:
         type: string
         default: ''
       reconcile_active_provider:
-        description: Reconcile only the manifest of the already active exact Arthexis release
+        description: Refresh only the provider manifest for the healthy active application
         required: false
         type: boolean
         default: false
 permissions:
   contents: read
-  actions: read
 concurrency:
   group: ocpp-abb-1-deployment
   cancel-in-progress: false
@@ -40,12 +39,16 @@ jobs:
           persist-credentials: false
       - id: admit
         env:
-          GH_TOKEN: ${{ github.token }}
+          METADATA_ONLY: ${{ inputs.reconcile_active_provider && '1' || '0' }}
         run: |
           set -eu
+          if [ "$METADATA_ONLY" = 1 ]; then
+            echo "revision=active" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           revision="$(python3 scripts/arthexis-main-admission.py)"
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
-          if [ -z "$revision" ]; then echo "Main is awaiting complete passing hosted CI"; fi
+          echo "Requested Arthexis main: $revision"
   deploy:
     needs: admission
     if: github.repository == 'arthexis/gway-remote' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'arthexis' && needs.admission.result == 'success' && needs.admission.outputs.revision != ''
@@ -55,9 +58,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Recheck both repositories and reconcile exact approved revision
+      - name: Verify Remote and reconcile the requested operation
         env:
-          GH_TOKEN: ${{ github.token }}
           TARGET: ${{ needs.admission.outputs.revision }}
           INSTALL_INTERCALLER: ${{ inputs.install_intercaller && '1' || '0' }}
           PREVIEW_ONLY: ${{ inputs.preview_only && '1' || '0' }}
@@ -69,20 +71,25 @@ jobs:
           test "$(id -un)" = ubuntu
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git ls-remote https://github.com/arthexis/gway-remote.git refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          if [[ "$RECONCILE_ACTIVE_PROVIDER" == 1 ]]; then
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_ACTOR" == arthexis ]]
+            [[ "$TARGET" == active && -z "$RETRY_FAILED_REQUEST" ]]
+            [[ "$INSTALL_INTERCALLER" == 0 && "$PREVIEW_ONLY" == 0 ]]
+            exec bash scripts/reconcile-arthexis-main.sh "$GITHUB_SHA" active "" 1 0 0
+          fi
+          [[ "$TARGET" =~ ^[a-f0-9]{40}$ ]]
           current="$(python3 scripts/arthexis-main-admission.py)"
-          if [ "$current" != "$TARGET" ]; then echo "Main or CI superseded; no deployment"; exit 0; fi
-          unset GH_TOKEN
+          if [ "$current" != "$TARGET" ]; then echo "Arthexis main changed; no deployment"; exit 1; fi
           if [[ -n "$RETRY_FAILED_REQUEST" ]]; then
             [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_ACTOR" == arthexis ]]
             [[ "$RETRY_FAILED_REQUEST" =~ ^[a-f0-9]{32}$ ]]
           fi
-          if [[ "$RECONCILE_ACTIVE_PROVIDER" == 1 ]]; then
-            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_ACTOR" == arthexis ]]
-            [[ -z "$RETRY_FAILED_REQUEST" ]]
-          fi
           if [[ "$PREVIEW_ONLY" == 1 ]]; then
             [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_ACTOR" == arthexis ]]
             [[ "$RECONCILE_ACTIVE_PROVIDER" == 0 && -z "$RETRY_FAILED_REQUEST" ]]
+          fi
+          if [[ "$PREVIEW_ONLY" == 1 && "$INSTALL_INTERCALLER" == 0 ]]; then
+            bash scripts/arthexis-store-preflight.sh
           fi
           if [[ "$INSTALL_INTERCALLER" == 1 ]]; then
             [[ "$PREVIEW_ONLY" == 0 && "$RECONCILE_ACTIVE_PROVIDER" == 0 && -z "$RETRY_FAILED_REQUEST" ]]

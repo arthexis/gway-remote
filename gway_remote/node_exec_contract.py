@@ -141,8 +141,9 @@ def abb_drive_registration(registration):
         return False
     executable = ("/opt/arthexis/releases/" + registration.revision
                   + "/source/scripts/drive-provider-bridge.py")
-    return (registration.executable == executable
-            and registration.argv == (executable,) and registration.deployment is None)
+    publication = executable.replace("/drive-provider-", "/publications-provider-")
+    return (registration.executable in (executable, publication)
+            and registration.argv == (registration.executable,) and registration.deployment is None)
 
 
 def abb_provider_catalog_allowed(provider):

@@ -5,7 +5,7 @@ modules own their argparse definitions and execution; this module only wires the
 """
 import argparse
 
-from . import deploy, local, operations, security
+from . import deploy, local, operations, provider, security
 
 
 # Each registration group preserves the original positional ordering.
@@ -25,6 +25,7 @@ REGISTRATION = (
     (local, ("codex", "api")),
     (operations, ("mcp",)),
     (operations, ("node", "doctor")),
+    (provider, ("provider",)),
 )
 
 
@@ -34,7 +35,7 @@ def build_parser(tasks, targets):
     for module, names in REGISTRATION:
         if module is local:
             module.register(subparsers, names, tasks)
-        elif module is security:
+        elif module in (security, provider):
             module.register(subparsers, names)
         else:
             module.register(subparsers, targets, names)
@@ -47,6 +48,8 @@ def dispatch(args, parser, *, run_task, deployers):
     if security.dispatch(args, parser):
         return True
     if operations.dispatch(args, parser):
+        return True
+    if provider.dispatch(args, parser):
         return True
     if deploy.dispatch(args, parser, deployers=deployers):
         return True

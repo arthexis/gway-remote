@@ -106,18 +106,15 @@ class ProviderWireTests(unittest.TestCase):
         ])
         self.assertNotIn("private-symbol", " ".join(messages))
 
-    def test_repo_symbols_ssh_failure_correlates_with_relay_without_raw_data(self):
+    def test_repo_symbols_known_provider_outage_correlates_without_raw_data(self):
         import json
-        import subprocess
         from types import SimpleNamespace
 
         from gway_remote.mcp_node_providers import NodeProviderError
-        from gway_remote.mcp_provider_transport import ProviderSSHExit, ProviderTransport
+        from gway_remote.mcp_provider_transport import ProviderUnavailable, ProviderTransport
 
         def send(payload):
-            with self.assertRaises(NodeProviderError):
-                serve_one(json.dumps(payload).encode(), hostname="gway-001", trusted_relay=True)
-            raise subprocess.CalledProcessError(1, ["private-command"], stderr=b"private-stderr")
+            return serve_one(json.dumps(payload).encode(), hostname="gway-001", trusted_relay=True)
 
         with (patch("gway_remote.node_exec_protocol.require_account"),
               patch("gway_remote.mcp_installed_providers.discover_installed_providers", return_value=[]),
@@ -126,14 +123,14 @@ class ProviderWireTests(unittest.TestCase):
               patch("gway_remote.mcp_provider_transport.pinned_transport",
                     return_value=SimpleNamespace(invoke=send)),
               patch("syslog.syslog") as journal,
-              self.assertRaises(ProviderSSHExit) as failure):
+              self.assertRaises(ProviderUnavailable) as failure):
             ProviderTransport(object()).invoke(
                 "gway-001", {"operation": "provider_read", "provider": "repo",
                              "tool": "symbols", "arguments": {"name": "private-symbol"}},
                 trusted_scope="read")
 
         error = failure.exception
-        self.assertEqual((error.node, error.returncode), ("gway-001", 1))
+        self.assertEqual((error.node, error.code), ("gway-001", "provider_unavailable"))
         messages = [call.args[1] for call in journal.call_args_list]
         rows = [json.loads(row.split(" ", 1)[1]) for row in messages]
         self.assertGreaterEqual(rows[-1].pop("elapsed_ms"), 0)

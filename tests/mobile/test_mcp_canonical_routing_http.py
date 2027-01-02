@@ -148,6 +148,151 @@ class CanonicalHTTPTests(unittest.TestCase):
                     gateway.shutdown()
                     thread.join()
 
+    def test_repo_discovery_outage_on_healthy_node_never_dispatches_cached_route(self):
+        from gway_remote.mcp_provider_transport import ProviderUnavailable
+        node, other = "gway-001", "gway-004"
+        name = "repo__github_workflow_runs"
+        arguments = {"repository": "arthexis/gway-remote", "limit": 5}
+        transport = Transport()
+        state = {"status": "available"}
+
+        def invoke(target, request, *, trusted_scope):
+            if request["operation"] in ("provider_list", "provider_select"):
+                transport.probes.append(target)
+                if target == other or state["status"] == "absent":
+                    return {"node": target, "providers": []}
+                data = reply(target, source="repo", tools=[
+                    {"name": "github_workflow_runs", "inputSchema": {"type": "object"},
+                     "annotations": {"readOnlyHint": True}},
+                ])
+                provider = data["providers"][0]
+                provider["supports_provider_select"] = True
+                if state["status"] != "available":
+                    provider.update(status="unavailable", tools=[], error={
+                        "provider": "repo", "code": state["status"],
+                    })
+                return data
+            transport.sent.append((target, request, trusted_scope))
+            if state["status"] == "provider_timeout":
+                raise ProviderUnavailable(target, "a" * 32, "provider_timeout")
+            return {"ok": True}
+
+        with (patch.object(transport, "invoke", side_effect=invoke),
+              tempfile.TemporaryDirectory() as directory):
+            federation = FederatedProviders(transport=transport, nodes=lambda: (node, other),
+                                           canonical=True)
+            registry = BearerRegistry(Path(directory) / "gateway.db")
+            token = registry.issue()
+            with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
+                             "http://127.0.0.1:1/mcp", "synthetic", federation=federation) as gateway:
+                thread = threading.Thread(target=gateway.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    endpoint = "http://127.0.0.1:%d/mcp" % gateway.server_port
+                    def call(tool=name, args=arguments, bearer=token):
+                        try:
+                            with urlopen(bearer_post(endpoint, mcp_call(tool, args), bearer),
+                                         timeout=3) as response:
+                                return response.status, response.read()
+                        except HTTPError as exc:
+                            with exc:
+                                return exc.code, exc.read()
+
+                    self.assertEqual(call()[0], 200)
+                    self.assertCountEqual(transport.probes, [node, other])
+                    transport.sent.clear()
+                    state["status"] = "provider_timeout"
+                    for _ in range(2):
+                        status, body = call()
+                        self.assertEqual(status, 503)
+                        self.assertEqual(json.loads(body)["error"]["code"], "federation_unavailable")
+                    self.assertEqual(call(tool="repo__unknown")[0], 403)
+                    self.assertEqual(call(bearer="bad")[0], 401)
+                    self.assertEqual(transport.sent, [])
+                    # Explicit bounded reads take the existing direct path.
+                    state["status"] = "available"
+                    transport.probes.clear()
+                    self.assertEqual(call(args={**arguments, "node": node})[0], 200)
+                    self.assertEqual(transport.probes, [])
+                    self.assertEqual(call()[0], 200)
+                    state["status"] = "provider_timeout"
+                    known_name, (source, seen) = next(iter(federation._prior_provider_reads[node].items()))
+                    federation._prior_provider_reads[node][known_name] = (source, seen - 301)
+                    self.assertEqual(call()[0], 403)
+                    for denied in ("permission_denied", "absent"):
+                        state["status"] = "available"
+                        self.assertEqual(call()[0], 200)
+                        before = len(transport.sent)
+                        state["status"] = denied
+                        self.assertEqual(call()[0], 403)
+                        state["status"] = "provider_timeout"
+                        self.assertEqual(call()[0], 403)
+                        self.assertEqual(len(transport.sent), before)
+                finally:
+                    gateway.shutdown()
+                    thread.join()
+
+    def test_repo_read_error_has_distinct_http_and_mcp_status(self):
+        from gway_remote.mcp_provider_transport import ProviderUnavailable
+
+        transport = Transport()
+        federation = FederatedProviders(transport=transport,
+            nodes=lambda: ("gway-001",), canonical=True)
+        invoke = transport.invoke
+        state = {"error": "provider_invalid_arguments"}
+
+        def read(node, request, *, trusted_scope):
+            invoke(node, request, trusted_scope=trusted_scope)
+            if request["operation"] != "provider_read":
+                return reply(node)
+            if state["error"] == "permission_denied":
+                raise PermissionError("private-denial")
+            if state["error"] == "provider_unavailable":
+                raise ProviderUnavailable(node, "a"*32, state["error"])
+            return {"isError": True, "content": [{"type": "text",
+                "text": json.dumps({"error": state["error"], "retryable": False})}]}
+
+        with (patch.object(transport, "invoke", side_effect=read),
+              tempfile.TemporaryDirectory() as directory):
+            registry = BearerRegistry(Path(directory) / "gateway.db")
+            token = registry.issue()
+            with make_server(("127.0.0.1", 0), BearerVerifier(registry.path),
+                    "http://127.0.0.1:1/mcp", "synthetic", federation=federation) as gateway:
+                thread = threading.Thread(target=gateway.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    endpoint = "http://127.0.0.1:%d/mcp" % gateway.server_port
+                    payload = mcp_call("repo__github_workflow_runs", {
+                        "node": "gway-001", "repository": "arthexis/gway-remote", "limit": 5})
+                    for index, (error, status) in enumerate((
+                            ("provider_invalid_arguments", 200),
+                            ("github_http_403", 200),
+                            ("provider_unavailable", 503),
+                            ("permission_denied", 403)), start=1):
+                        state["error"] = error
+                        request = bearer_post(endpoint, payload, token)
+                        if status == 200:
+                            with urlopen(request, timeout=3) as response:
+                                self.assertEqual(response.status, 200)
+                                result = json.loads(response.read())["result"]
+                                self.assertIs(result["isError"], True)
+                                nested = json.loads(result["content"][0]["text"])
+                                self.assertEqual(json.loads(nested["content"][0]["text"])["error"], error)
+                        else:
+                            with self.assertRaises(HTTPError) as caught:
+                                urlopen(request, timeout=3)
+                            with caught.exception as response:
+                                self.assertEqual(response.code, status)
+                                if status == 503:
+                                    self.assertEqual(json.loads(response.read())["error"]["code"],
+                                                     "federation_unavailable")
+                                else:
+                                    self.assertEqual(response.read(), b"")
+                        self.assertEqual(len(transport.sent), index)
+                finally:
+                    gateway.shutdown()
+                    thread.join()
+
     def test_transport_rejection_correlates_verified_route_without_retry(self):
         transport = Transport()
         federation = FederatedProviders(transport=transport,
