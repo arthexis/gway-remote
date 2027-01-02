@@ -8,7 +8,6 @@ from .mcp_source_policy import classify_source_catalog
 from dataclasses import replace
 import time
 import os
-import sqlite3
 if os.name != "nt":
     import pwd
 from .mcp_source_stdio import SourceProtocolError, call_source_tool, list_source_tools
@@ -79,6 +78,7 @@ def _project_declared_catalog(providers, path):
     A withdrawn or mismatching declaration cannot advertise a tool. A failed
     snapshot suppresses only the federated list, not native node operations.
     """
+    import sqlite3
     from .provider_declaration_store import list_declarations, open_declaration_fixture
 
     try:
