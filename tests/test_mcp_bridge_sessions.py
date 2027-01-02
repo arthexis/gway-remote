@@ -1,3 +1,4 @@
+from tests.support.integration_mode import ci_integration
 import tempfile
 import threading
 import time
@@ -20,6 +21,7 @@ class Inventory:
 
 
 class SessionManagerTests(unittest.TestCase):
+    @ci_integration
     def test_signed_session_socket_and_revocation(self):
         verifier = Verifier()
         sessions = BridgeSessions(

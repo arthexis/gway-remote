@@ -1,4 +1,5 @@
 """Real ansible-playbook E2E against disposable local inventory; no deploy."""
+from tests.support.integration_mode import ci_integration
 import os
 from pathlib import Path
 import socket
@@ -12,6 +13,7 @@ FIXTURE = ROOT / "tests/deployment/fixtures/observe_e2e"
 
 @unittest.skipUnless(os.environ.get("GWAY_OBSERVE_RUN_E2E") == "1", "opt-in CI E2E")
 class AnsibleObservationE2E(unittest.TestCase):
+    @ci_integration
     def test_allowed_denied_repeatability_and_errors(self):
         with tempfile.TemporaryDirectory(prefix="observe-e2e-") as directory:
             root = Path(directory)

@@ -1,4 +1,5 @@
 """Contract for opt-in immutable stage-only GWay Remote release migration."""
+from tests.support.integration_mode import ci_integration
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,6 +11,7 @@ STAGE = ROOT / "ansible/playbooks/stage-release.yml"
 
 
 class RemoteImmutableStageContract(unittest.TestCase):
+    @ci_integration
     def test_stage_playbook_syntax(self):
         if not shutil.which("ansible-playbook"):
             self.skipTest("Ansible not installed")

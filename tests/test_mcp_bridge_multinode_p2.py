@@ -2,6 +2,7 @@
 
 All tests run with local HTTP/Unix sockets and fakes; no node/SSH effects.
 """
+from tests.support.integration_mode import ci_integration
 import json
 import tempfile
 import threading
@@ -189,6 +190,7 @@ class ManagedBridgeHTTPTests(unittest.TestCase):
         self.assertFalse(result.get("isError"), result)
         return json.loads(result["content"][0]["text"])
 
+    @ci_integration
     def test_upload_signed_large_chunk_and_read_denial(self):
         from unittest.mock import patch
         from gway_remote.node_file_upload import CHUNK
@@ -206,6 +208,7 @@ class ManagedBridgeHTTPTests(unittest.TestCase):
             self.assertEqual(self.decoded("node_file_upload", args), expected)
             forward.assert_called_once_with(self.execution, self.owner, "gway-002", args)
 
+    @ci_integration
     def test_002_and_004_work_without_001_or_the_private_backend(self):
         inventory = self.decoded("node_list", {}, token=self.read_token)
         self.assertEqual([n["node"] for n in inventory["nodes"]],
@@ -227,6 +230,7 @@ class ManagedBridgeHTTPTests(unittest.TestCase):
             "node_cancel", {"request_id": "b" * 32})["node"], "gway-004")
         self.assertEqual(len(self.sessions.sessions), 0)
 
+    @ci_integration
     def test_slow_signed_execution_round_trip_in_isolated_gateway(self):
         # Exercise actual HTTP, OAuth session binding, Unix HMAC and the
         # response deadline, without a live node, SSH or any deployment.
@@ -255,6 +259,7 @@ class ManagedBridgeHTTPTests(unittest.TestCase):
         self.assertEqual(self.decoded("node_result", {"request_id": job})["node"],
                          "gway-001")
 
+    @ci_integration
     def test_cross_node_spoofing_denial_and_scope(self):
         restricted = self.registry.issue(
             scope="gway:feed-publish", operator_approved=True)
@@ -270,6 +275,7 @@ class ManagedBridgeHTTPTests(unittest.TestCase):
                           {"request_id": "f" * 32})[1]["result"]["isError"], True)
         self.assertFalse(self.execution.calls)
 
+    @ci_integration
     def test_revocation_drops_subsequent_result_without_redispatch(self):
         job = "e" * 32
         self.decoded("node_exec", {"node": "gway-002", "command": "true",
@@ -278,6 +284,7 @@ class ManagedBridgeHTTPTests(unittest.TestCase):
         self.assertTrue(self.call("node_result", {"request_id": job})[1]["result"]["isError"])
         self.assertEqual(self.execution.calls, [("submit", "gway-002", job)])
 
+    @ci_integration
     def test_signed_envelope_cannot_reuse_one_session_for_another_node(self):
         sid = self.sessions.register(token=self.read_token, audience="gway-002")
         try:

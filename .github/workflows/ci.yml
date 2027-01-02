@@ -7,6 +7,9 @@ on:
 permissions:
   contents: read
 
+env:
+  GWAY_FULL_TESTS: "1"
+
 jobs:
   unit:
     name: unit / ${{ matrix.group }}
@@ -41,7 +44,7 @@ jobs:
       - name: Verify Rust pilot observer against isolated OpenSSH
         if: matrix.group == 'deployment'
         run: |
-          sudo -n env GWAY_TEST_PILOT_OPENSSH=1 "$(command -v python)" -m unittest discover \
+          sudo -n env GWAY_FULL_TESTS=1 GWAY_TEST_PILOT_OPENSSH=1 "$(command -v python)" -m unittest discover \
             -s tests/deployment -p test_quality_rust_status.py -v
       - name: Run subsystem tests with timings
         run: python -m pytest tests/${{ matrix.group }} -v --durations=25 --durations-min=0

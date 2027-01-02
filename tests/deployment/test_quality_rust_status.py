@@ -1,4 +1,5 @@
 """Verify the isolated Rust observer without invoking a real unit manager."""
+from tests.support.integration_mode import ci_integration
 import base64
 import hashlib
 import ipaddress
@@ -40,6 +41,7 @@ class RustQualityStatusTests(unittest.TestCase):
             self.assertFalse(status._listener_ready(endpoint | {"host_key": "bad"}))
             self.assertEqual(run.call_count, 3)
 
+    @ci_integration
     @unittest.skipUnless(os.environ.get("GWAY_TEST_PILOT_OPENSSH") == "1",
                          "requires the disposable CI OpenSSH fixture")
     def test_real_openssh_accepts_only_the_pinned_listener(self):

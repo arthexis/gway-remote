@@ -769,7 +769,8 @@ with ExitStack() as patches:
                 try:
                     state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
                     alive = state != "Z"
-                except FileNotFoundError:
+                except (FileNotFoundError, ProcessLookupError):
+                    # procfs can lose the process between open and read.
                     alive = False
                 if not alive or time.monotonic() >= deadline:
                     break

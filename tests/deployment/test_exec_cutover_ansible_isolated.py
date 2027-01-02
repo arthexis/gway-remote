@@ -1,4 +1,5 @@
 """Exercise the production Ansible cutover block/rescue on disposable files (#533)."""
+from tests.support.integration_mode import ci_integration
 import base64
 import copy
 from itertools import product
@@ -15,6 +16,7 @@ SELECT = ROOT / "ansible/roles/gway_remote/tasks/node-exec-select.yml"
 
 
 class IsolatedCutoverTests(unittest.TestCase):
+    @ci_integration
     @unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-core unavailable")
     def test_failure_compensation(self):
         try:

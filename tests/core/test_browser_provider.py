@@ -1,4 +1,5 @@
 """Hermetic native framing, declaration, and Firefox permission checks."""
+from tests.support.integration_mode import ci_integration
 import io
 import json
 import os
@@ -107,6 +108,7 @@ class BrowserContractTests(unittest.TestCase):
             subprocess.run(["node", "--check", str(ROOT / "browser/firefox" / name)], check=True, timeout=10)
         subprocess.run(["node", str(ROOT / "browser/tests/consent.test.js")], check=True, timeout=10)
 
+    @ci_integration
     @unittest.skipIf(os.geteuid() == 0, "Native host must run as non-root")
     def test_native_stdio_roundtrip_and_cleanup(self):
         with tempfile.TemporaryDirectory() as tmp:

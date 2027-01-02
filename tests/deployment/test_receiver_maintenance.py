@@ -182,9 +182,13 @@ assert callable(api['install'])
                            ("succeeded", "end", 0, b"receipt", 0, self.request))
 
         self.env.update(job_status=query, retired=Mock(return_value=True))
-        with patch("time.sleep", side_effect=finish) as waited:
+        # Isolate the worker's clock; subprocess.wait also uses time.sleep.
+        # Patching the shared module would intercept its internal polling.
+        clock = Mock(wraps=self.env["time"])
+        clock.sleep.side_effect = finish
+        with patch.dict(self.env, {"time": clock}):
             self.module["wait_for_return"](self.record)
-            waited.assert_called_once()
+        clock.sleep.assert_called_once_with(1)
         self.assertEqual(query(self.record), "returned")
         for state, code, truncated in (("failed", 1, 0), ("succeeded", 1, 0),
                                         ("succeeded", 0, 1), ("timed_out", None, 0)):

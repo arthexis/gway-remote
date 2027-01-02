@@ -1,3 +1,4 @@
+from tests.support.integration_mode import ci_integration
 import tempfile
 import threading
 import time
@@ -50,6 +51,7 @@ class GatewayBridgeIntegrationTests(unittest.TestCase):
             "arguments": {} if arguments is None else arguments,
         }
 
+    @ci_integration
     def test_socket_dispatch_session_replay_revocation_and_execute(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "bridge.sock"

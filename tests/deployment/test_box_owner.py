@@ -1,4 +1,5 @@
 """No live service, policy, privilege, GitHub connection or device access."""
+from tests.support.integration_mode import ci_integration
 from contextlib import redirect_stdout
 import importlib.util
 import io
@@ -210,6 +211,7 @@ class ReceiverInstallTests(TestCase):
         for part in ("sudo", "shell", "systemctl", "/dev/", "grant", "start-once", "/etc/"):
             self.assertNotIn(part, play)
 
+    @ci_integration
     def test_local_play(self):
         import hashlib
         import os

@@ -95,16 +95,12 @@ end-to-end transport deadline validation are separate from this prototype.
 
 ## Real-duration acceptance and performance
 
-The opt-in foreground harness in `tests/core/test_node_exec_soak_981.py`
-must run from an independently authorized operator session on an isolated
-checkout, as the selected executor, **outside** any existing gway-exec job.
-It rejects the installed remote job cgroup. Set `GWAY981_REAL_SOAK=1` and
-`GWAY981_SOAK_PROFILE=standard` or `extended` for the explicitly authorized
-foreground test. It uses only a unique temporary unit, a self-expiring sleep,
-the actual candidate budget, and a disposable ledger; it does not activate
-the MCP policy. Never detach it from a bounded remote worker or route around
-its installed 60s cap. Failure retains the fixture ledger for reconciliation.
-Real-duration acceptance is not yet complete.
+The original #981 opt-in foreground soak harness was retired from the active
+repository in #1363. Historical acceptance is preserved in Git. Any future
+real-duration validation needs a separately approved current fixture and
+isolated operator session; it must not be run from a remote executor job,
+re-use production policy, or evade its runtime limits. No real-duration
+acceptance is implied by removal of this historical test.
 
 The schema stamp optimization uses a transactionally published SQLite schema
 cookie per ledger, with DDL invalidation. No job state or admission verdict

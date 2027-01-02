@@ -48,21 +48,14 @@ the binding guard is opened only inside a correlated terminal transaction.
 Legacy claims retain their original recovery behavior. This is fixture
 acceptance, not privileged service acceptance.
 
-## Operator-only soak
-From an independently authorized foreground login as the selected non-root
-executor on an approved managed test node, verify cgroup v2, trusted user
-manager, capacity and isolated exact-SHA checkout outside /opt/gway-remote.
-Never invoke from node_exec, detached children or AgentOps. No production
-policy files. Run sequentially from the isolated checkout:
-
-    GWAY981_REAL_SOAK=1 GWAY981_SOAK_PROFILE=standard python3 -m unittest discover -s tests/core -p test_node_exec_soak_981.py -v
-    GWAY981_REAL_SOAK=1 GWAY981_SOAK_PROFILE=extended python3 -m unittest discover -s tests/core -p test_node_exec_soak_981.py -v
-
-Record SHA, sanitized timing and fixture identifiers; require running past
-65s, timed_out within harness budget window, stable receipt after reopen,
-cleanup complete, rollback_ready and no surviving fixture descendants.
-Retain failed fixtures for reconciliation. Short success/cancellation
-for both profiles also require acceptance; current soak covers timeout.
+## Operator-only soak (historical)
+The old #981 foreground soak fixture was retired in #1363. This section is
+historical acceptance context, not an executable current procedure. Future
+real-duration validation requires a separately approved current fixture,
+foreground login as the selected non-root executor, and isolated checkout and
+ledger. Never invoke it from node_exec, detached children or AgentOps, or use
+production policy files. Archive evidence and limitations in the relevant
+issue.
 
 ## Isolated external HTTPS
 Separately approve test gateway/node, distinct TLS hostname/trust, keys,

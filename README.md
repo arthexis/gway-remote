@@ -33,6 +33,7 @@ No event payload can specify a command, workflow, checkout URL, or host path.
 
 ```bash
 python3 -m unittest discover -s tests -v
+# Complete integration coverage runs in CI; see docs/testing.md.
 python3 -m gway_remote --help
 python3 -m gway_remote run system-health
 ```

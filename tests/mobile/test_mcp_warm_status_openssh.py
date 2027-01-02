@@ -1,4 +1,5 @@
 """Verify real mux-only calls against an isolated loopback OpenSSH instance."""
+from tests.support.integration_mode import ci_integration
 import base64
 import hashlib
 from pathlib import Path
@@ -16,6 +17,7 @@ from gway_remote.watchtower_exec_transport import PinnedNode
 
 
 class OpenSSHStatusSmokeTests(unittest.TestCase):
+    @ci_integration
     def test_two_status_channels_use_one_real_master(self):
         sshd = shutil.which("sshd") or "/usr/sbin/sshd"
         if not Path(sshd).is_file() or not shutil.which("ssh-keygen"):

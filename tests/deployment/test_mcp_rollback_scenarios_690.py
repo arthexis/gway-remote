@@ -1,4 +1,5 @@
 """Exercise the production Ansible rollback probes against real local HTTP sockets."""
+from tests.support.integration_mode import ci_integration
 from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -141,6 +142,7 @@ class RollbackProbeTests(unittest.TestCase):
             self.assertEqual((root/'thawed').exists(),receipt.read_text()=='rollback_healthy')
             return result
 
+    @ci_integration
     def test_admission_refusals_only_emit_validated_diagnostics_and_stop_activation(self):
         play = yaml.safe_load(watchtower_source(ROOT / 'ansible/playbooks/watchtower-mcp.yml'))
         admission = next(t for t in play[0]['tasks']
@@ -172,6 +174,7 @@ class RollbackProbeTests(unittest.TestCase):
                 self.assertNotIn(private, result.stdout + result.stderr)
                 self.assertFalse(marker.exists())
 
+    @ci_integration
     def test_restored_files_but_refused_gateway_reports_unhealthy(self):
         server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -187,6 +190,7 @@ class RollbackProbeTests(unittest.TestCase):
         self.assertIn('rollback_unhealthy', result.stdout)
         self.assertIn('OAuth HTTP health: healthy', result.stdout)
 
+    @ci_integration
     def test_healthy_restored_gateway_and_oauth_are_reported(self):
         server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -199,6 +203,7 @@ class RollbackProbeTests(unittest.TestCase):
         self.assertIn('rollback_healthy', result.stdout)
         self.assertIn('OAuth HTTP health: healthy', result.stdout)
 
+    @ci_integration
     def test_gateway_can_be_healthy_while_oauth_is_down(self):
         server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -214,6 +219,7 @@ class RollbackProbeTests(unittest.TestCase):
         self.assertIn('rollback_unhealthy', result.stdout)
         self.assertIn('OAuth HTTP health: unhealthy', result.stdout)
 
+    @ci_integration
     def test_failed_pointer_restore_still_writes_unhealthy_receipt(self):
         server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -226,6 +232,7 @@ class RollbackProbeTests(unittest.TestCase):
         self.assertIn('rollback_unhealthy', result.stdout)
         self.assertIn('receipt: written', result.stdout)
 
+    @ci_integration
     def test_failed_unit_restore_still_writes_unhealthy_receipt(self):
         server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -238,6 +245,7 @@ class RollbackProbeTests(unittest.TestCase):
         self.assertIn('rollback_unhealthy', result.stdout)
         self.assertIn('receipt: written', result.stdout)
 
+    @ci_integration
     def test_wrong_oauth_issuer_cannot_claim_healthy_rollback(self):
         server = ThreadingHTTPServer(('127.0.0.1', 0), WrongIssuerHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -250,6 +258,7 @@ class RollbackProbeTests(unittest.TestCase):
         self.assertIn('rollback_unhealthy', result.stdout)
         self.assertIn('OAuth HTTP health: unhealthy', result.stdout)
 
+    @ci_integration
     def test_failed_gateway_restart_cannot_claim_healthy_rollback(self):
         server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -262,6 +271,7 @@ class RollbackProbeTests(unittest.TestCase):
         self.assertIn('rollback_unhealthy', result.stdout)
         self.assertIn('gateway HTTP health: healthy', result.stdout)
 
+    @ci_integration
     def test_oauth_challenges_must_be_a_list(self):
         server = ThreadingHTTPServer(('127.0.0.1', 0), InvalidChallengesHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)

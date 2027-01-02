@@ -1,4 +1,5 @@
 """P3.3: fixed auxiliary recipes preserve capability and approval gates."""
+from tests.support.integration_mode import ci_integration
 from pathlib import Path
 import os
 import re
@@ -107,6 +108,7 @@ class AuxiliaryProfilesTests(unittest.TestCase):
         source = role_source(ROLE / "main.yml")
         self.assertLess(source.index(policy[0]["name"]), source.index("Install AgentOps repository policy"))
 
+    @ci_integration
     @unittest.skipUnless(shutil.which("ansible-playbook"), "Ansible unavailable")
     def test_actual_component_guards_with_disposable_debug_tasks(self):
         import yaml

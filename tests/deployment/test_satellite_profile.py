@@ -1,4 +1,5 @@
 """Staged satellite composition: no live nodes or owner installers in CI."""
+from tests.support.integration_mode import ci_integration
 import json
 import os
 from pathlib import Path
@@ -46,6 +47,7 @@ class SatellitePlanTests(unittest.TestCase):
             cwd=ROOT, capture_output=True, text=True, timeout=90,
         )
 
+    @ci_integration
     def test_syntax_and_default_read_only_plan(self):
         syntax = self.run_play("--syntax-check")
         self.assertEqual(syntax.returncode, 0, syntax.stdout + syntax.stderr)
@@ -59,6 +61,7 @@ class SatellitePlanTests(unittest.TestCase):
                 self.assertRegex(plan.stdout, r"changed=0\s")
                 self.assertNotRegex(plan.stdout, r"changed: \[gway-003\]")
 
+    @ci_integration
     def test_unapproved_apply_fails_before_installers(self):
         old_apply = self.run_play("-e", "satellite_action=apply")
         self.assertNotEqual(old_apply.returncode, 0, old_apply.stdout + old_apply.stderr)
@@ -68,6 +71,7 @@ class SatellitePlanTests(unittest.TestCase):
         self.assertIn("Require matching fresh-node identity", result.stdout)
         self.assertNotIn("Verify clean component revisions", result.stdout)
 
+    @ci_integration
     def test_component_source_validation_is_concise_and_fails_closed(self):
         # Execute the actual preflight task, never the owner installers.
         # Use Ansible's own interpreter: system Ansible can be installed
@@ -128,6 +132,7 @@ class SatellitePlanTests(unittest.TestCase):
                 if name == "untracked":
                     (source / name).unlink()
 
+    @ci_integration
     def test_unsupported_action_fails(self):
         result = self.run_play("-e", "satellite_action=register")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
