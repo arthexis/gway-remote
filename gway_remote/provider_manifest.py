@@ -139,8 +139,8 @@ def _schema(value, depth=0):
         _require(type(low) is int and type(high) is int and 0 <= low <= high <= 65536)
 
 
-def validate(raw):
-    """Return a sanitized structural summary, never an artifact attestation."""
+def parse_manifest(raw):
+    """Validate and return the declaration with its sanitized structural summary."""
     _require(type(raw) is bytes and 0 < len(raw) <= LIMIT)
     try:
         row = json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs,
@@ -191,7 +191,12 @@ def validate(raw):
         digest = hashlib.sha256(_json(normalized)).hexdigest()
     except (UnicodeError, TypeError, RecursionError, ValueError, OverflowError):
         raise ValueError("invalid provider manifest") from None
-    return {"status": "structurally_valid", "source_id": source,
+    return row, {"status": "structurally_valid", "source_id": source,
             "manifest_sha256": digest, "tool_count": len(tools), "read_count": reads,
             "execute_count": len(tools) - reads, "artifact_verification": "not_checked",
             "registered": False, "changed": False}
+
+
+def validate(raw):
+    """Return a sanitized structural summary, never an artifact attestation."""
+    return parse_manifest(raw)[1]

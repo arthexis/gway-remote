@@ -54,3 +54,23 @@ with `additionalProperties: {"type":"string"}` and no named properties
 or required keys is structurally recognized. The offline checker does not
 authorize or invoke the operation. Other schema-valued maps remain excluded.
 Existing handler authorization, reviewed branch and input checks are unchanged.
+
+
+## Installed-binding evidence (#1403)
+
+The local operation `provider verify-installed` compares a v1 declaration
+with the existing administrator-installed provider registration, including
+the exact source, full revision and immutable argument binding. The declared
+stable executable must resolve to that installed artifact. It streams and
+checks the digest of the already-registered regular executable without
+running it and rechecks the binding. It returns only sanitized evidence.
+
+```sh
+gway-remote provider verify-installed provider.json -j -M
+```
+
+`registered: true` describes the existing registration, not a new grant;
+`changed: false` and `runtime_catalog_verification: not_checked` are explicit.
+Missing, mismatching or changed bindings fail without changing discovery,
+transport, scope or installation state. This closes the artifact verification
+step; registration publication remains a separately reviewed migration.

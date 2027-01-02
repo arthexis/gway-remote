@@ -1,4 +1,4 @@
-"""Read-only local provider manifest preflight, no runtime registration."""
+"""Read-only provider declaration and installed-binding evidence."""
 import json
 import os
 import stat
@@ -9,7 +9,15 @@ import time
 def register(subparsers, names):
     topic = subparsers.add_parser("provider", help="Validate provider installation metadata locally")
     actions = topic.add_subparsers(dest="provider_action", required=True)
-    check = actions.add_parser("validate", help="Check structure only; no execution or registration")
+    for name, help_text in (
+        ("validate", "Check structure only; no execution or registration"),
+        ("verify-installed", "Verify an existing installed binding and artifact digest"),
+    ):
+        check = actions.add_parser(name, help=help_text)
+        add_arguments(check)
+
+
+def add_arguments(check):
     check.add_argument("manifest", nargs="?", help="Manifest file or - for stdin")
     check.add_argument("--manifest", dest="manifest_flag")
     check.add_argument("-j", "--json", action="store_true")
@@ -36,15 +44,22 @@ def dispatch(args, parser):
                 if not stat.S_ISREG(info.st_mode) or info.st_size > LIMIT:
                     raise ValueError("invalid manifest input")
                 raw = stream.read(LIMIT + 1)
-        result = validate(raw)
+        if args.provider_action == "verify-installed":
+            from ..provider_registration_evidence import verify_installed
+            result = verify_installed(raw)
+        else:
+            result = validate(raw)
         if args.json:
             print(json.dumps(result, sort_keys=True))
+        elif args.provider_action == "verify-installed":
+            print(f"Provider {result['source_id']}: installed binding and digest verified; unchanged.")
         else:
             print(f"Provider {result['source_id']}: structure valid, "
                   f"{result['tool_count']} tools. Artifact not checked; not registered.")
-    except (OSError, ValueError, TypeError, AttributeError):
-        parser.exit(2, "gway-remote: invalid provider manifest\n")
+    except (OSError, ValueError, TypeError, AttributeError, RuntimeError):
+        parser.exit(2, "gway-remote: provider verification failed\n" if args.provider_action == "verify-installed"
+                    else "gway-remote: invalid provider manifest\n")
     finally:
         if args.timed:
-            print(f"provider validate: {time.monotonic() - start:.3f}s", file=sys.stderr)
+            print(f"provider {args.provider_action}: {time.monotonic() - start:.3f}s", file=sys.stderr)
     return True
