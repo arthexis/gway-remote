@@ -12,8 +12,8 @@ import stat
 import subprocess
 import tempfile
 
-from .mcp_installed_providers import INSTALL_DIR, MAX_MANIFEST_BYTES
-from .provider_manifest import parse_manifest
+from .mcp_installed_providers import INSTALL_DIR, MAX_MANIFEST_BYTES, discover_installed_providers
+from .provider_manifest import SHA, parse_manifest
 from .provider_registration_evidence import _artifact_digest
 
 _POLICY = Path("/etc/ocpp-csms-mcp-policy.json")
@@ -171,3 +171,73 @@ def register_local(raw, *, no_mutate=False):
     return {**summary, "status": "registered" if registered else "registration_planned",
             "artifact_verification": "digest_matched", "registered": registered,
             "changed": changed, "runtime_catalog_verification": "not_checked"}
+
+
+def list_registered():
+    """List protected registrations without invoking tools or exposing paths."""
+    before = discover_installed_providers()
+    rows = [{"source_id": item.source_id, "revision": item.revision,
+             "registered": True, "enabled": item.enabled}
+            for item in sorted(before, key=lambda item: item.source_id)]
+    if discover_installed_providers() != before:
+        raise ValueError("provider registry changed")
+    return {"providers": rows, "count": len(rows), "changed": False,
+            "runtime_catalog_verification": "not_checked"}
+
+
+def _csms_home():
+    import pwd
+    return Path(pwd.getpwnam("arthe").pw_dir)
+
+
+def _read_only_csms_registration(value, revision):
+    # Only the binding this adapter can publish, never an execute-enabled or
+    # legacy deployment declaration. Withdrawal works even if CSMS is stopped.
+    home = _csms_home()
+    executable = str(home / ".local/share/ocpp-csms/releases" / revision[:12]
+                     / "venv/bin/ocpp-csms-mcp")
+    if (type(value) is not dict or set(value) != {"source_id", "revision", "executable", "argv"}
+            or value["source_id"] != "ocpp" or value["revision"] != revision
+            or value["executable"] != executable):
+        raise ValueError("existing registration requires product reconciliation")
+    argv = value["argv"]
+    if (type(argv) is not list or len(argv) != 3 or argv[:2] != [executable, "--data-dir"]
+            or type(argv[2]) is not str
+            or not re.fullmatch(re.escape(str(home / "ocpp-csms-data/schemas")) + r"/[1-9][0-9]*", argv[2])):
+        raise ValueError("existing registration requires product reconciliation")
+
+
+def unregister_local(source_id, revision, *, no_mutate=False):
+    """Withdraw only the exact read-only CSMS registration, not its service or data.
+
+    Serialize product activation and withdrawal with the existing CSMS installer
+    owner lock. This command adds no new lock, policy change or service action.
+    """
+    if source_id != "ocpp" or type(revision) is not str or not SHA.fullmatch(revision):
+        raise ValueError("unsupported provider withdrawal")
+    if os.name != "posix" or not hasattr(os, "geteuid") or os.geteuid() != 0:
+        raise ValueError("local administrative withdrawal required")
+    directory = Path(INSTALL_DIR)
+    _trusted_directory(directory)
+    path = directory / "ocpp.json"
+    try:
+        before = path.lstat()
+    except FileNotFoundError:
+        return {"source_id": source_id, "revision": revision, "registered": False,
+                "changed": False, "status": "unregistered"}
+    value = _read_admin_json(path)
+    _read_only_csms_registration(value, revision)
+    after = path.lstat()
+    if (before.st_dev, before.st_ino, before.st_ctime_ns) != (after.st_dev, after.st_ino, after.st_ctime_ns):
+        raise ValueError("provider registration changed")
+    if no_mutate:
+        return {"source_id": source_id, "revision": revision, "registered": True,
+                "changed": False, "status": "withdrawal_planned"}
+    path.unlink()
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return {"source_id": source_id, "revision": revision, "registered": False,
+            "changed": True, "status": "unregistered"}

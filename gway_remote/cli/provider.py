@@ -17,11 +17,24 @@ def register(subparsers, names):
     ):
         check = actions.add_parser(name, help=help_text)
         add_arguments(check)
+    listing = actions.add_parser("list", help="List existing protected registrations")
+    add_flags(listing)
+    withdrawal = actions.add_parser("unregister", help="Withdraw the exact local read-only CSMS registration")
+    withdrawal.add_argument("source_id", nargs="?")
+    withdrawal.add_argument("--source-id", dest="source_flag")
+    withdrawal.add_argument("revision", nargs="?")
+    withdrawal.add_argument("--revision", dest="revision_flag")
+    add_flags(withdrawal)
+
 
 
 def add_arguments(check):
     check.add_argument("manifest", nargs="?", help="Manifest file or - for stdin")
     check.add_argument("--manifest", dest="manifest_flag")
+    add_flags(check)
+
+
+def add_flags(check):
     check.add_argument("-j", "--json", action="store_true")
     check.add_argument("-M", "--no-mutate", action="store_true")
     check.add_argument("-t", "--timed", action="store_true")
@@ -33,6 +46,29 @@ def dispatch(args, parser):
     from ..provider_manifest import LIMIT, validate
     start = time.monotonic()
     try:
+        if args.provider_action == "list":
+            from ..provider_local_registration import list_registered
+            result = list_registered()
+            if args.json:
+                print(json.dumps(result, sort_keys=True))
+            else:
+                print(f"{result['count']} registered providers.")
+                for row in result["providers"]:
+                    print(f"{row['source_id']} {row['revision']}")
+            return True
+        if args.provider_action == "unregister":
+            from ..provider_local_registration import unregister_local
+            if ((args.source_id is None) == (args.source_flag is None)
+                    or (args.revision is None) == (args.revision_flag is None)):
+                raise ValueError("one source and revision required")
+            result = unregister_local(args.source_id or args.source_flag,
+                                      args.revision or args.revision_flag,
+                                      no_mutate=args.no_mutate)
+            if args.json:
+                print(json.dumps(result, sort_keys=True))
+            else:
+                print(f"Provider {result['source_id']}: {result['status']}; changed={result['changed']}.")
+            return True
         if (args.manifest is None) == (args.manifest_flag is None):
             raise ValueError("one manifest required")
         name = args.manifest or args.manifest_flag
@@ -66,6 +102,8 @@ def dispatch(args, parser):
     except (OSError, ValueError, TypeError, AttributeError, RuntimeError, KeyError, subprocess.SubprocessError):
         parser.exit(2, "gway-remote: provider verification failed\n" if args.provider_action == "verify-installed"
                     else "gway-remote: provider registration refused\n" if args.provider_action == "register"
+                    else "gway-remote: provider withdrawal refused\n" if args.provider_action == "unregister"
+                    else "gway-remote: provider inventory unavailable\n" if args.provider_action == "list"
                     else "gway-remote: invalid provider manifest\n")
     finally:
         if args.timed:

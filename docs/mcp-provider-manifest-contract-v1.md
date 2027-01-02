@@ -92,3 +92,13 @@ No executable is launched by registration.
 not runtime catalog attestation. This first adapter does not admit arbitrary
 executables or sources. Other product adapters and the removal of legacy
 discovery must follow reviewed parity and recovery validation.
+
+The same local topic also provides `provider list` (all currently protected
+registrations; source and revision only, no executable paths or claims about
+live tools) and `provider unregister` (the first adapter's exact read-only
+CSMS registration by source and recorded revision). Both support JSON and
+timing; withdrawal supports `-M` preview, does not stop services, touch data
+or alter product policy. An absent registration is an unchanged success;
+a different revision, execute or legacy deployment declaration is not
+removed. The product installer must serialize withdrawal with its existing
+activation lock and perform withdrawal before removing the runtime.

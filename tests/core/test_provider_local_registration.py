@@ -1,5 +1,8 @@
 """Disposable CSMS read-only publication; never run services or touch /etc."""
+import argparse
+import contextlib
 import hashlib
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -7,6 +10,8 @@ import unittest
 from unittest.mock import patch
 
 from gway_remote import provider_local_registration as registration
+from gway_remote.cli import provider
+from gway_remote.mcp_source_registry import SourceRegistration
 
 
 class RegistrationTests(unittest.TestCase):
@@ -44,7 +49,7 @@ class RegistrationTests(unittest.TestCase):
         for key, replacement in [
             ("INSTALL_DIR", str(self.registry)), ("_POLICY", self.policy),
             ("_read_admin_json", local_read), ("_trusted_directory", lambda _: None),
-            ("_active_service", lambda: self.active),
+            ("_active_service", lambda: self.active), ("_csms_home", lambda: self.home),
         ]:
             mock = patch.object(registration, key, replacement)
             mock.start()
@@ -131,3 +136,77 @@ class RegistrationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.register()
         self.assertEqual(list(self.registry.iterdir()), [])
+
+
+    def test_withdraw_exact_registration_even_if_stopped(self):
+        self.register()
+        dest = self.registry / "ocpp.json"
+        self.policy.write_text('{"enabled": false, "execute": false}')
+        self.active = None
+        plan = registration.unregister_local("ocpp", "a" * 40, no_mutate=True)
+        self.assertTrue(plan["registered"])
+        self.assertFalse(plan["changed"])
+        self.assertTrue(dest.exists())
+        result = registration.unregister_local("ocpp", "a" * 40)
+        self.assertTrue(result["changed"])
+        self.assertFalse(result["registered"])
+        self.assertFalse(dest.exists())
+        self.assertFalse(registration.unregister_local("ocpp", "a" * 40)["changed"])
+
+    def test_withdraw_refuses_other_revision_or_source(self):
+        self.register()
+        dest = self.registry / "ocpp.json"
+        before = dest.read_bytes()
+        for source, revision in [("ocpp", "b" * 40), ("other", "a" * 40)]:
+            with self.assertRaises(ValueError):
+                registration.unregister_local(source, revision)
+        self.assertEqual(dest.read_bytes(), before)
+
+    def test_withdraw_refuses_execute_or_deployment_manifest(self):
+        self.register()
+        dest = self.registry / "ocpp.json"
+        original = json.loads(dest.read_text())
+        for mutate in ({"argv": original["argv"] + ["--enable-execute"]},
+                       {"deployment": {"legacy": True}}):
+            content = {**original, **mutate}
+            dest.write_text(json.dumps(content))
+            with self.assertRaises(ValueError):
+                registration.unregister_local("ocpp", "a" * 40)
+            self.assertEqual(json.loads(dest.read_text()), content)
+
+    def test_list_is_sanitized_and_stable(self):
+        self.register()
+        dest = self.registry / "ocpp.json"
+        data = json.loads(dest.read_text())
+        entry = SourceRegistration(data["source_id"], data["revision"],
+                                   data["executable"], tuple(data["argv"]), "arthe", True)
+        with patch.object(registration, "discover_installed_providers", return_value=(entry,)):
+            result = registration.list_registered()
+        self.assertEqual(result["count"], 1)
+        self.assertFalse(result["changed"])
+        self.assertEqual(result["providers"], [{"source_id": "ocpp", "revision": "a" * 40,
+                                               "registered": True, "enabled": True}])
+        self.assertNotIn(str(self.home), json.dumps(result))
+        with patch.object(registration, "discover_installed_providers", side_effect=[(entry,), ()]):
+            with self.assertRaises(ValueError):
+                registration.list_registered()
+
+    def test_cli_list_and_withdraw_named_flags(self):
+        self.register()
+        parser = argparse.ArgumentParser()
+        provider.register(parser.add_subparsers(dest="command"), [])
+        output = io.StringIO()
+        timing = io.StringIO()
+        with patch.object(registration, "discover_installed_providers", return_value=()):
+            args = parser.parse_args(["provider", "list", "-j", "-M", "-t"])
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(timing):
+                self.assertTrue(provider.dispatch(args, parser))
+        self.assertEqual(json.loads(output.getvalue())["count"], 0)
+        self.assertIn("provider list:", timing.getvalue())
+        output = io.StringIO()
+        args = parser.parse_args(["provider", "unregister", "--source-id", "ocpp",
+                                  "--revision", "a" * 40, "-M", "-j"])
+        with contextlib.redirect_stdout(output):
+            self.assertTrue(provider.dispatch(args, parser))
+        self.assertEqual(json.loads(output.getvalue())["status"], "withdrawal_planned")
+        self.assertTrue((self.registry / "ocpp.json").exists())
