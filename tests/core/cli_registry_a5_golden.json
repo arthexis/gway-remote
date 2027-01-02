@@ -1,7 +1,7 @@
 {
   "--help": {
     "code": 0,
-    "stdout_sha256": "bb5b3f9ee4012dba49bfd6e2c62d2f57cea4b92a49bf794293597b719fab136a",
+    "stdout_sha256": "62ceaeb3b60fe917977445217af7577cfbb95315b1f0877268c7e284730211ed",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "run --help": {
@@ -157,7 +157,7 @@
   "codex approve": {
     "code": 2,
     "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stderr_sha256": "5d52284c046e05b5a206c8f0338506738c9a16a82752da62f9dce7f1c0bafa7b"
+    "stderr_sha256": "b848ea8758d15876cc235fded822ca218d47e0f2666fd459d8182ba439574b11"
   },
   "api --port oops": {
     "code": 2,
