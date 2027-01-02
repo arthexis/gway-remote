@@ -5,6 +5,7 @@ manifest can be executed or added to live discovery by this module.
 """
 import hashlib
 import json
+import math
 import re
 from pathlib import PurePosixPath
 
@@ -15,6 +16,9 @@ TOOL = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
 SHA = re.compile(r"[a-f0-9]{40}\Z")
 DIGEST = re.compile(r"[a-f0-9]{64}\Z")
 TYPES = {"object", "array", "string", "integer", "number", "boolean", "null"}
+PATTERNS = {r"^arthexis/(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}$", r"^[0-9a-f]{64}$"}
+MAX_I64 = 2**63 - 1
+SAFE_NUMBER = 2**53 - 1
 ANN = {"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}
 
 
@@ -58,14 +62,24 @@ def _fields(row, required, optional=()):
              and row.keys() <= set(required) | set(optional))
 
 
+def _numeric(value, kind):
+    # Keep integer declarations exact; do not round GitHub IDs through floats.
+    if kind == "integer":
+        return type(value) is int and -MAX_I64 - 1 <= value <= MAX_I64
+    return (type(value) in (int, float) and math.isfinite(value)
+            and abs(value) <= SAFE_NUMBER)
+
+
 def _schema(value, depth=0):
     _require(depth <= 24 and type(value) is dict)
     kind = value.get("type")
     _require(type(kind) is str and kind in TYPES)
     specific = {"object": {"properties", "required", "additionalProperties"},
-                "array": {"items", "minItems", "maxItems"},
-                "string": {"minLength", "maxLength"}}
-    _fields(value, {"type"}, {"title", "description", "enum"} | specific.get(kind, set()))
+                "array": {"items", "minItems", "maxItems", "uniqueItems"},
+                "string": {"minLength", "maxLength", "pattern", "format"},
+                "integer": {"minimum", "maximum"},
+                "number": {"minimum", "maximum"}}
+    _fields(value, {"type"}, {"title", "description", "enum", "default"} | specific.get(kind, set()))
     if "title" in value:
         _require(_text(value["title"], 256))
     if "description" in value:
@@ -78,6 +92,21 @@ def _schema(value, depth=0):
         types = {"integer": (int,), "number": (int,), "string": (str,),
                  "boolean": (bool,), "null": (type(None),)}
         _require(kind in types and all(type(x) in types[kind] for x in enum))
+    if kind in ("integer", "number"):
+        for field in ("minimum", "maximum"):
+            if field in value:
+                _require(_numeric(value[field], kind))
+        if "minimum" in value and "maximum" in value:
+            _require(value["minimum"] <= value["maximum"])
+    if "uniqueItems" in value:
+        _require(type(value["uniqueItems"]) is bool)
+    if "pattern" in value:
+        _require(type(value["pattern"]) is str and value["pattern"] in PATTERNS)
+    if "format" in value:
+        _require(value["format"] == "uuid")
+    # JSON Schema default is an annotation. Preserve it without applying it.
+    if "default" in value:
+        _json(value["default"])
     if kind == "object":
         props = value.get("properties", {})
         _require(type(props) is dict and len(props) <= 128)

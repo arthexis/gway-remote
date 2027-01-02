@@ -40,3 +40,10 @@ The Rust model of verified product-owned local registration and atomic catalog
 generation is the next increment. Keep the existing root-installed manifest
 boundary and existing authenticated transport until a compatible migration
 has been reviewed. There is no remote provider registration operation here.
+
+The structural checker retains numeric minimum/maximum bounds (exact signed
+64-bit integer declarations; interoperable finite number bounds), boolean
+uniqueItems, default annotations, the reviewed repository/digest patterns
+and the UUID format. Other patterns/formats are rejected. Defaults are
+preserved, not inserted. This operation does not check invocation values,
+register providers or alter runtime authorization.
