@@ -354,3 +354,18 @@ class ReconciliationTests(unittest.TestCase):
                 report = self.summary(**options)
                 self.assertIn(expected, report)
                 self.assertNotIn("--inspect", report)
+
+
+    def test_summary_reports_each_target_without_inferred_acceptance(self):
+        cases = [
+            (dict(local="success", verify="success"), "verified", "verified"),
+            (dict(local="success", verify="failure"), "job_succeeded_unverified", "job_succeeded_unverified"),
+            (dict(local="success", sequential="failure"), "job_succeeded_unverified", "interrupted"),
+            (dict(local="failure", sequential="skipped"), "interrupted", "not_attempted"),
+            (dict(local="skipped", deploy="false", sequential="skipped"), "not_attempted", "not_attempted"),
+        ]
+        for options, controller, gateway in cases:
+            with self.subTest(options=options):
+                report = self.summary(**options)
+                self.assertIn(f"| Controller outcome | {controller} |", report)
+                self.assertIn(f"| Watchtower outcome | {gateway} |", report)
