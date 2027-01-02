@@ -1,7 +1,7 @@
 {
   "--help": {
     "code": 0,
-    "stdout_sha256": "bb5b3f9ee4012dba49bfd6e2c62d2f57cea4b92a49bf794293597b719fab136a",
+    "stdout_sha256": "62ceaeb3b60fe917977445217af7577cfbb95315b1f0877268c7e284730211ed",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   },
   "status --help": {
@@ -32,7 +32,7 @@
   "status --bad": {
     "code": 2,
     "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stderr_sha256": "126225098bcf4ef1d0a9a3e16258380376772927b4dac80a0beced53e417bc6b"
+    "stderr_sha256": "f0174852c6aeb9ab22d33a8fee22e7ccaaece1bf1e2901d4a15f1da4f1194368"
   },
   "diagnose --lines nope": {
     "code": 2,
@@ -47,11 +47,11 @@
   "hardware --bad": {
     "code": 2,
     "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stderr_sha256": "126225098bcf4ef1d0a9a3e16258380376772927b4dac80a0beced53e417bc6b"
+    "stderr_sha256": "f0174852c6aeb9ab22d33a8fee22e7ccaaece1bf1e2901d4a15f1da4f1194368"
   },
   "network --bad": {
     "code": 2,
     "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "stderr_sha256": "126225098bcf4ef1d0a9a3e16258380376772927b4dac80a0beced53e417bc6b"
+    "stderr_sha256": "f0174852c6aeb9ab22d33a8fee22e7ccaaece1bf1e2901d4a15f1da4f1194368"
   }
 }

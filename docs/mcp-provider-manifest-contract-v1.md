@@ -10,3 +10,33 @@ This documents the **existing** backward-compatible on-disk contract. `MANIFEST_
 - Invalid manifests fail closed; runtime provider failures return typed non-secret codes. Never disclose paths, tokens, stderr or command arguments in public errors.
 
 #474/PR #488 validates isolated Ansible convergence, rollback and missing/timeout errors. #487 D+E will expand rendered deployment and release checks.
+
+## Rust-style local provider preflight (#1396, block 2)
+
+The new local topic `provider` starts with the offline structural-validation
+operation from Rust's R9a workflow. It reads a bounded Rust-style manifest
+v1 declaration and returns only a sanitized structural report.
+
+```sh
+gway-remote provider validate provider.json
+gway-remote provider validate --manifest provider.json -j -M
+gway-remote provider validate - -j -t < provider.json
+```
+
+The selected manifest can be a regular file or standard input, not a link,
+device or pipe on disk. A duplicate positional/flag source is an error.
+Unknown envelope, tool and schema fields, duplicate JSON keys or tool names,
+invalid types, oversized input and unbounded schemas are refused. Classification
+of read and execute annotations is reporting only. It does not grant scope.
+Timing is written to stderr; JSON is a single report on stdout. All operations
+in this increment are non-mutating.
+
+This is a **structural preflight only**. The report explicitly says
+`artifact_verification: not_checked`, `registered: false`, `changed: false`.
+The command does not open or hash the manifest's named executable, run it,
+scan arbitrary checkouts, publish an installed manifest, or change the live
+catalog. The structural digest is not artifact integrity or authorization.
+The Rust model of verified product-owned local registration and atomic catalog
+generation is the next increment. Keep the existing root-installed manifest
+boundary and existing authenticated transport until a compatible migration
+has been reviewed. There is no remote provider registration operation here.

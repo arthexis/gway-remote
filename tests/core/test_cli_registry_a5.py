@@ -43,7 +43,8 @@ class CliRegistryA5Tests(unittest.TestCase):
                    isinstance(action.choices, dict)]
         self.assertEqual(len(actions), 1)
         commands = actions[0].choices
-        self.assertEqual(len(commands), 30)
+        self.assertEqual(len(commands), 31)
+        self.assertIn("provider", commands)
         self.assertIs(commands['codex'], commands['codex-worker'])
 
     def test_no_entrypoint_import_or_circular_dependency(self):
