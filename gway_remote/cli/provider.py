@@ -13,7 +13,7 @@ def register(subparsers, names):
     for name, help_text in (
         ("validate", "Check structure only; no execution or registration"),
         ("verify-installed", "Verify an existing installed binding and artifact digest"),
-        ("register", "Register the existing locally authorized read-only CSMS provider"),
+        ("register", "Reconcile an administratively installed provider; local compatibility adapter when applicable"),
     ):
         check = actions.add_parser(name, help=help_text)
         add_arguments(check)

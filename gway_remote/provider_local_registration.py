@@ -145,7 +145,16 @@ def _publish_new(directory, value):
 
 def register_local(raw, *, no_mutate=False):
     row, summary = parse_manifest(raw)
-    if (row["source_id"] != "ocpp" or {t["name"] for t in row["tools"]} != _TOOLS
+    # This transitional product adapter is separate from the neutral
+    # reconciliation engine; keep the generic CLI unaware of product names.
+    if row["source_id"] != "ocpp":
+        from .provider_registration_contract import reconcile_registered
+        return reconcile_registered(raw, no_mutate=no_mutate)
+    return _publish_csms_read(row, summary, no_mutate=no_mutate)
+
+
+def _publish_csms_read(row, summary, *, no_mutate=False):
+    if ({t["name"] for t in row["tools"]} != _TOOLS
             or summary["read_count"] != len(_TOOLS) or summary["execute_count"] != 0):
         raise ValueError("no supported read-only provider contract")
     if os.name != "posix" or not hasattr(os, "geteuid") or os.geteuid() != 0:
