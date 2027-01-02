@@ -12,10 +12,11 @@ by itself mean the autonomous Ansibler contract has been adopted.
 | 1 | ocpp-simulator | #32 merged (ad2bb93955ba), shared native controller and CI passed; field installation pending a supported reviewed route. No managed declaration or workflow target on 001. |
 | 1 | gway-lcd-sound | #164 merged and deployed on 001 (b29b4055efe9); workflow 53213189319 succeeded, provider pin and active release agreed, health positive. Legacy progress only reports a local SHA prefix. |
 | 1 | gway-rfid | #33 merged and deployed on 001 (cd2f99e62679); workflow 53214352506 reports full installed SHA, verified outcome and positive health. |
-| 2 | gway-repo | #51 open: shared controller under existing owner publication lock, exact helper bytes and unchanged immutable build/permissions; CI pending. |
-| 2 | gway-agent-ops | #278 open: static Ansibler validation and actual privileged publication controller version; preserve existing sudo boundary. Owner packaging migration remains separate. |
+| 2 | gway-repo | #51 merged `5e654e5`: shared controller under existing owner publication lock, exact helper bytes and unchanged immutable build/permissions; CI passed, field rollout pending. |
+| 2 | gway-agent-ops | #278 merged `ea00b3b`: static Ansibler validation and actual privileged publication controller version; existing sudo boundary preserved. Owner packaging and field rollout remain separate. |
 | 2 | gway-remote (Python) | #1395 merged: simpler existing ABB product-owned acquisition; receipt/target-ownership transition reviewed in #1396 alongside Rust. |
-| 2 | gway-ap-kiosk | #51 open: shared controller for existing normal installation and explicit staging, same-revision no-op and portal/host safety unchanged. |
+| 2 | gway-ap-kiosk | #51 merged `d84a07a`: shared controller for existing normal installation and explicit staging, same-revision no-op and portal/host safety unchanged. Field rollout pending. |
+| 2 | aeon-score | #25 open: shared native controller under existing owner and render locks, offline principal-bound descriptor. No registration change or field rollout. |
 | 3 | ocpp-reports | Existing Ansible role-based installer; protect collector data, service identities, roles and SQLite continuity; use disposable acceptance before field rollout. |
 | 3 | ocpp-csms | Existing Ansible installer with multiple explicit modes, operator lock and live charger dependencies; preserve all safety/maintenance behavior and test in laboratory before any authorized field deployment. |
 | Later | gway-box / gway-box-rust | No root deploy.sh found in initial review; inventory installed package/backup path and preserve data custody. Do not combine installer changes with a live backup. |
@@ -89,10 +90,10 @@ be confirmed before changing each product.
 
 | Wave | Source(s) | Installer migration / provider registration objective |
 | --- | --- | --- |
-| P1 | lcd_sound | Native controller already deployed. Prepare exact tool descriptor; use common provider module only after local registration qualification. |
-| P2 | repo | #51 controller adaptation in review; prepare descriptor preserving existing GitHub authority and schemas. |
-| P2 | agentops | #278 static validation and controller evidence already in review. Complete owner-side packaging and preserve the existing privilege boundary. |
-| P2 | aeon_score | Review product installer and convert mechanical phases to Ansibler as needed; preserve media runtime and credentials. |
+| P1 | lcd_sound | Native controller already deployed. #165 exact descriptor merged; Rust #95 verified check mode against inert fixture (2 tools). Existing publication unchanged. |
+| P2 | repo | #51 controller and #52 exact descriptor merged; Rust #95 verified check mode against inert fixture (29 tools). Existing GitHub authority preserved. |
+| P2 | agentops | #278 merged. Complete owner-side packaging, preserve existing privilege boundary. |
+| P2 | aeon_score | #25 open: shared native controller, descriptor 12 tools; verified principal binding mandatory. Its 32-hex job-key pattern is not yet recognized by the common schema. No scope-only substitution or registration change. |
 | P3 | android, browser, desktop, desktop_artifact | Confirm the owning installer for each source; Remote currently owns multiple publication playbooks. Keep existing publication/visibility and device constraints, and migrate service-specific lifecycle individually. |
 | P3 | liturgia, webos | Confirm owning product manifest and autonomous installer; preserve existing read or execute annotations and device behavior. |
 | P3 | ocpp | Keep the existing application-specific safety/recovery contract and review the provider separately from active charging services. |
@@ -119,3 +120,7 @@ For each product:
 Simulator #32 remains pending its first supported deployment route; do not
 invent an MCP provider registration merely to make a non-provider product
 installable. Other P1/P2 product migration work continues independently.
+
+## 2027-01-01 19:16 CST — P2 source integration
+
+Repo #51/#52/#35, AP Kiosk #51, AgentOps #278 and Remote #1364/#1405/#1406 are merged; no field rollout is implied. Rust #94/#95 merged; native offline and Ansibler lab passed with the exact LCD and Repo static descriptors in check mode against an inert artifact, with unchanged ledger and catalogue. Aeon Score #25 adapts the existing owner-bound installer without changing its authority, render locks, media runtime or registration. The actual provider publication migration requires independently qualified installed artifacts and principal binding before any field change. Follow-up: #1407 tracks observed 001 faults after the migration. Simulator remains pending its reviewed supported application-specific deployment route.
