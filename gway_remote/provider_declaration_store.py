@@ -48,14 +48,15 @@ CREATE TABLE provider_events (
     action TEXT NOT NULL CHECK (action IN ('alta', 'baja')),
     manifest_digest TEXT,
     observed_at INTEGER NOT NULL,
+    tool_snapshot TEXT,
     PRIMARY KEY (provider_id, event_sequence),
     FOREIGN KEY (provider_id, revision_id)
         REFERENCES provider_revisions(provider_id, revision_id),
-    CHECK ((action='alta' AND revision_id IS NOT NULL AND manifest_digest IS NOT NULL)
-        OR (action='baja' AND revision_id IS NULL AND manifest_digest IS NULL))
+    CHECK ((action='alta' AND revision_id IS NOT NULL AND manifest_digest IS NOT NULL AND tool_snapshot IS NOT NULL)
+        OR (action='baja' AND revision_id IS NULL AND manifest_digest IS NULL AND tool_snapshot IS NULL))
 );
 CREATE VIEW current_providers AS
-    SELECT p.provider_id, p.source_id, e.revision_id, e.manifest_digest
+    SELECT p.provider_id, p.source_id, e.revision_id, e.manifest_digest, e.event_sequence
       FROM providers p JOIN provider_events e USING (provider_id)
      WHERE e.action='alta' AND e.event_sequence=(
          SELECT MAX(event_sequence) FROM provider_events WHERE provider_id=p.provider_id
@@ -91,13 +92,14 @@ def _transaction(db):
         raise
 
 
-def _event(db, provider_id, revision, action, digest):
+def _event(db, provider_id, revision, action, digest, snapshot=None):
     db.execute(
         """INSERT INTO provider_events
-           SELECT ?, COALESCE(MAX(event_sequence), 0)+1, ?, ?, ?, ?
+           SELECT ?, COALESCE(MAX(event_sequence), 0)+1, ?, ?, ?, ?, ?
              FROM provider_events WHERE provider_id=?""",
-        (provider_id, revision, action, digest, int(time.time()), provider_id),
+        (provider_id, revision, action, digest, int(time.time()), snapshot, provider_id),
     )
+    return db.execute("SELECT MAX(event_sequence) FROM provider_events WHERE provider_id=?", (provider_id,)).fetchone()[0]
 
 
 def register_declaration(db, raw):
@@ -110,7 +112,7 @@ def register_declaration(db, raw):
         db.execute("INSERT INTO providers(source_id,created_at) VALUES (?,?) ON CONFLICT DO NOTHING", (source, int(time.time())))
         provider_id = db.execute("SELECT provider_id FROM providers WHERE source_id=?", (source,)).fetchone()[0]
         current = db.execute(
-            "SELECT revision_id,manifest_digest FROM current_providers WHERE provider_id=?", (provider_id,)
+            "SELECT revision_id,manifest_digest,event_sequence FROM current_providers WHERE provider_id=?", (provider_id,)
         ).fetchone()
         updated = db.execute(
             """INSERT INTO provider_revisions VALUES (?,?,?,?,?)
@@ -129,35 +131,54 @@ def register_declaration(db, raw):
                             json.dumps(tool["inputSchema"], sort_keys=True),
                             json.dumps(tool["outputSchema"], sort_keys=True) if "outputSchema" in tool else None,
                             scope, json.dumps(annotations, sort_keys=True)))
-        if not updated and current is not None and tuple(current) == (revision, digest):
+        if not updated and current is not None and tuple(current[:2]) == (revision, digest):
             changed = False
+            event_sequence = current[2]
         else:
-            _event(db, provider_id, revision, "alta", digest)
+            snapshot = json.dumps(sorted(row["tools"], key=lambda tool: tool["name"]), sort_keys=True)
+            event_sequence = _event(db, provider_id, revision, "alta", digest, snapshot)
             changed = True
     return {"source_id": source, "revision": revision, "declaration_changed": changed,
+            "event_sequence": event_sequence,
             "runtime_registered": False, "authority_changed": False}
 
 
-def unregister_declaration(db, source_id):
-    """Withdraw current declaration while retaining all previous revisions."""
+def unregister_declaration(db, source_id, *, expected_event=None):
+    """Withdraw metadata; stale automatic cleanup cannot withdraw newer events."""
     if not isinstance(source_id, str) or not SOURCE.fullmatch(source_id):
         raise ValueError("invalid source")
+    if expected_event is not None and (type(expected_event) is not int or expected_event < 1):
+        raise ValueError("invalid event sequence")
     with _transaction(db):
-        row = db.execute("SELECT provider_id FROM current_providers WHERE source_id=?", (source_id,)).fetchone()
-        if row is not None:
-            _event(db, row[0], None, "baja", None)
-    return {"source_id": source_id, "declaration_changed": row is not None,
+        row = db.execute("SELECT provider_id,event_sequence FROM current_providers WHERE source_id=?", (source_id,)).fetchone()
+        if row is None:
+            status, sequence = "absent", None
+        elif expected_event is not None and expected_event != row[1]:
+            status, sequence = "stale", row[1]
+        else:
+            sequence = _event(db, row[0], None, "baja", None)
+            status = "withdrawn"
+    return {"source_id": source_id, "declaration_changed": status == "withdrawn",
+            "status": status, "event_sequence": sequence,
             "runtime_registered": False, "authority_changed": False}
 
 
 def list_declarations(db):
-    """Return a coherent read-only view of current inert declaration metadata."""
+    """List each current declared provider, including those with no tools."""
     rows = db.execute(
-        "SELECT source_id,revision_id,tool_name,declared_scope FROM current_provider_tools ORDER BY source_id,tool_name"
+        """SELECT c.source_id,c.revision_id,c.event_sequence,t.tool_name,t.declared_scope
+           FROM current_providers c LEFT JOIN current_provider_tools t
+             ON t.source_id=c.source_id AND t.revision_id=c.revision_id
+           ORDER BY c.source_id,t.tool_name"""
     ).fetchall()
-    return tuple({"source_id": row[0], "revision": row[1], "tool_name": row[2],
-                  "declared_scope": row[3], "runtime_registered": False}
-                 for row in rows)
+    result = {}
+    for source, revision, event, tool, scope in rows:
+        provider = result.setdefault(source, {"source_id": source, "revision": revision,
+                                             "event_sequence": event, "tools": [],
+                                             "runtime_registered": False})
+        if tool is not None:
+            provider["tools"].append({"tool_name": tool, "declared_scope": scope})
+    return tuple(result.values())
 
 
 @contextmanager
