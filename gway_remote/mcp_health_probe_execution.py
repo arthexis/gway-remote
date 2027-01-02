@@ -5,7 +5,9 @@ an arbitrary principal string from an RPC. Uses the pinned SSH transport and
 real node worker, and a durable claim before any dispatch. No replay on crash.
 """
 import re
+import sqlite3
 import time
+from .gateway_request_ownership import ensure_probe_table, is_scoped_periodic_id, owner_kind
 from .mcp_health_probe_contract import NODE, validate_call
 from .watchtower_exec_transport import pinned_transport, SSHTransportFailure
 
@@ -38,7 +40,7 @@ class ProbeExecution:
 
     @staticmethod
     def _schema(db):
-        db.execute('CREATE TABLE IF NOT EXISTS health_probe_requests (request_id TEXT PRIMARY KEY, principal TEXT NOT NULL, host_key TEXT NOT NULL, created INTEGER NOT NULL, status TEXT NOT NULL, nonce_match INTEGER NOT NULL DEFAULT 0, failure_stage TEXT)')
+        ensure_probe_table(db)
 
     def start(self, principal, args):
         rid=validate_call('node_exec',args)
@@ -52,7 +54,9 @@ class ProbeExecution:
                 if old['principal']!=principal or old['host_key']!=host:
                     raise PermissionError('probe_receipt_denied')
                 return self._projection(old)
-            if db.execute('SELECT 1 FROM requests WHERE request_id=?',(rid,)).fetchone():
+            if db.execute("SELECT 1 FROM request_admission_gate").fetchone():
+                raise sqlite3.IntegrityError("gateway health admission closed")
+            if owner_kind(db, rid) is not None or is_scoped_periodic_id(db, rid):
                 raise PermissionError('request_id_conflict')
             if db.execute('SELECT COUNT(*) FROM health_probe_requests').fetchone()[0]>=100000:
                 raise RuntimeError('probe_ledger_full')

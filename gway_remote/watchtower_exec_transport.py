@@ -18,6 +18,10 @@ from pathlib import Path
 import re
 import sqlite3
 from .exec_sqlite_schema import ensure_schema
+from .gateway_request_ownership import (
+    canonical_periodic_nodes, is_scoped_periodic_id, migrate as migrate_request_ownership,
+    owner_kind, periodic_nodes, seal_periodic_inventory,
+)
 import stat
 import subprocess
 import time
@@ -155,13 +159,17 @@ def _migrate_schema(db):
         AND EXISTS (SELECT 1 FROM request_runtime_profile WHERE request_id=OLD.request_id AND dispatch_allowed=0)
         BEGIN SELECT RAISE(ABORT, 'profile-aware receipt required'); END""")
 
+    migrate_request_ownership(db)
+
 
 class RequestLedger:
     """Crash-safe one-time dispatch claims. Never re-dispatch uncertain jobs."""
 
-    def __init__(self, path=DEFAULT_LEDGER):
+    def __init__(self, path=DEFAULT_LEDGER, *, timer_nodes=None):
         self.path = Path(path)
         self._check_path()
+        self.timer_nodes = None if timer_nodes is None else canonical_periodic_nodes(timer_nodes)
+
 
     def _check_path(self):
         info = self.path.parent.lstat()
@@ -186,7 +194,11 @@ class RequestLedger:
             os.umask(old_mask)
         db.row_factory = sqlite3.Row
         try:
-            ensure_schema(db, "gateway_requests", 6, _migrate_schema)
+            ensure_schema(db, "gateway_requests", 7, _migrate_schema)
+            if self.timer_nodes is not None and periodic_nodes(db) != self.timer_nodes:
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    seal_periodic_inventory(db, self.timer_nodes)
             with db:
                 yield db
         finally:
@@ -216,7 +228,26 @@ class RequestLedger:
             row = db.execute("SELECT token FROM request_admission_gate").fetchone()
             if row is not None and row["token"] != token:
                 raise RuntimeError("gateway already frozen; recovery required")
-            db.execute("INSERT OR IGNORE INTO request_admission_gate VALUES (1,?)", (token,))
+            if row is None:
+                db.execute("INSERT INTO request_admission_gate VALUES (1,?)", (token,))
+
+    def freeze_for_gateway_cutover(self, token):
+        """Hold all admissions across restart pending a verified handoff."""
+        validate_request_id(token)
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if periodic_nodes(db) is None:
+                raise TransitionOwnershipMismatch("gateway periodic inventory is not sealed")
+            owner = db.execute("SELECT token FROM request_admission_gate").fetchone()
+            if owner is not None and owner["token"] != token:
+                raise TransitionOwnershipMismatch("gateway already frozen; explicit recovery required")
+            if owner is None:
+                db.execute("INSERT INTO request_admission_gate VALUES (1,?)", (token,))
+            hold = db.execute("SELECT token FROM request_cutover_fence").fetchone()
+            if hold is None:
+                db.execute("INSERT INTO request_cutover_fence VALUES (1,?)", (token,))
+            elif hold["token"] != token:
+                raise TransitionOwnershipMismatch("gateway cutover hold belongs to another owner")
 
     def freeze_for_legacy_transition(self, token, *, profile_aware=False, memory_forward=False):
         """Atomically deny unsafe rollback before changing any pointer."""
@@ -226,7 +257,8 @@ class RequestLedger:
             owner = db.execute("SELECT token FROM request_admission_gate").fetchone()
             if owner is not None and owner["token"] != token:
                 raise TransitionOwnershipMismatch("gateway already frozen; explicit recovery required")
-            db.execute("INSERT OR IGNORE INTO request_admission_gate VALUES (1,?)", (token,))
+            if owner is None:
+                db.execute("INSERT INTO request_admission_gate VALUES (1,?)", (token,))
             report = self._transition_status(db, token, profile_aware=profile_aware, memory_forward=memory_forward)
             if not report["memory_forward_ready" if memory_forward else ("profile_rollback_ready" if profile_aware else "legacy_rollback_ready")]:
                 # No transition was started. Roll back the newly inserted gate.
@@ -316,6 +348,8 @@ class RequestLedger:
         validate_request_id(token)
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM request_cutover_fence").fetchone():
+                raise TransitionOwnershipMismatch("verified gateway cutover required")
             report = self._transition_status(db, token, profile_aware=profile_aware, memory_forward=memory_forward)
             if not report["memory_forward_ready" if memory_forward else ("profile_rollback_ready" if profile_aware else "legacy_rollback_ready")]:
                 raise RuntimeError("gateway transition evidence incomplete")
@@ -337,8 +371,11 @@ class RequestLedger:
         identity_digest = _digest(node, command, principal, host_key_sha256, profile, memory_max_bytes)
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='health_probe_requests'").fetchone() and db.execute('SELECT 1 FROM health_probe_requests WHERE request_id=?',(request_id,)).fetchone():
-                raise PermissionError('request_id_reserved_for_health_probe')
+            kind = owner_kind(db, request_id)
+            if kind == "probe":
+                raise PermissionError("request_id_reserved_for_health_probe")
+            if kind == "periodic" or is_scoped_periodic_id(db, request_id):
+                raise PermissionError("request ID reserved for periodic probe")
             existing = db.execute("SELECT * FROM requests WHERE request_id=?",
                                   (request_id,)).fetchone()
             if existing is not None:
@@ -385,8 +422,11 @@ class RequestLedger:
         digest = _digest(node, binding, principal, host_key_sha256)
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='health_probe_requests'").fetchone() and db.execute('SELECT 1 FROM health_probe_requests WHERE request_id=?',(request_id,)).fetchone():
-                raise PermissionError('request_id_reserved_for_health_probe')
+            kind = owner_kind(db, request_id)
+            if kind == "probe":
+                raise PermissionError("request_id_reserved_for_health_probe")
+            if kind == "periodic" or is_scoped_periodic_id(db, request_id):
+                raise PermissionError("request ID reserved for periodic probe")
             row = db.execute("SELECT * FROM requests WHERE request_id=?", (request_id,)).fetchone()
             if row is not None:
                 if (row["node"] != node or row["principal"] != principal

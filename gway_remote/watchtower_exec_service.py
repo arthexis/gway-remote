@@ -95,8 +95,8 @@ class ConfiguredNodeTransport(MultiNodeTransport):
 
 
 def load_service(path=CONFIG):
-    configured_transports(path)  # Refuse invalid initial configuration.
-    ledger = RequestLedger()
+    transports = configured_transports(path)
+    ledger = RequestLedger(timer_nodes=transports)
     relay = DormantRelay(ledger, ConfiguredNodeTransport(path), enabled=True)
     return AuthorizedExecution(ledger, None, relay, enabled=True)
 
