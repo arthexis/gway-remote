@@ -158,3 +158,43 @@ class DeclarationStoreTests(unittest.TestCase):
         self.assertEqual(self.count("provider_revisions"), 1)
         self.assertEqual(self.count("provider_tools"), 1)
         self.assertEqual(list_declarations(self.db)[0]["tools"][0]["declared_scope"], "execute")
+
+
+    def test_coverage_comparison_does_not_infer_runtime_authority(self):
+        import argparse
+        import contextlib
+        import io
+        import json
+        from unittest.mock import patch
+        from gway_remote.cli import provider
+
+        register_declaration(self.db, manifest())
+        register_declaration(self.db, manifest("missing_binding"))
+        register_declaration(self.db, manifest("different", revision="b"*40))
+        register_declaration(self.db, manifest("disabled"))
+        installed = [
+            dict(source_id="fixture", revision="a"*40, registered=True, enabled=True),
+            dict(source_id="different", revision="a"*40, registered=True, enabled=True),
+            dict(source_id="disabled", revision="a"*40, registered=True, enabled=False),
+            dict(source_id="old_only", revision="a"*40, registered=True, enabled=True),
+        ]
+        before = self.path.read_bytes()
+        parser = argparse.ArgumentParser()
+        provider.register(parser.add_subparsers(dest="command"), [])
+        args = parser.parse_args(["provider", "list", "--declaration-db", str(self.path),
+                                  "--compare-installed", "-j"])
+        output = io.StringIO()
+        with patch("gway_remote.provider_local_registration.list_registered",
+                   return_value={"providers": installed}), contextlib.redirect_stdout(output):
+            self.assertTrue(provider.dispatch(args, parser))
+        result = json.loads(output.getvalue())
+        self.assertFalse(result["runtime_catalog"])
+        coverage = result["coverage"]
+        self.assertFalse(coverage["authority_changed"])
+        self.assertEqual(coverage["runtime_catalog_verification"], "not_checked")
+        self.assertEqual(coverage["same_revision_count"], 1)
+        self.assertEqual({p["source_id"]: p["status"] for p in coverage["providers"]},
+                         {"fixture": "same_declared_revision", "missing_binding": "declaration_only",
+                          "different": "revision_mismatch", "disabled": "installed_disabled",
+                          "old_only": "installed_only"})
+        self.assertEqual(self.path.read_bytes(), before)
