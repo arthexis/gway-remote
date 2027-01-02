@@ -4,6 +4,34 @@ This document describes the **integration branch** contract, not a completed
 production rollout. The existing MCP names `node_deploy_preview`,
 `node_deploy`, `node_deploy_status` and `workspace_inspect` remain stable.
 
+## Repository-neutral source selection (#1396, block 1)
+
+The reusable read-only source resolver is independent of application aliases
+and the deployment inventory. It receives an existing authenticated GitHub
+read client, accepts a canonical GitHub owner/name, and returns repository ID,
+resolved ref and exact commit SHA. It never contacts a supplied URL, checks out
+a repository, registers a provider or starts a worker. A successful lookup is
+not admission or proof of installation.
+
+Selection is explicit:
+
+- `default` or `latest`: resolve the repository's actual default branch once.
+- `branch`: resolve an exact branch (including slash-delimited names).
+- `tag`: resolve an exact lightweight/annotated tag to its commit; bounded peel.
+- `commit`: verify a complete commit SHA belongs to the selected repository.
+
+Malformed selectors, conflicting identity or a denied/unavailable source
+produce no successful selection. Repository identity is checked before and
+after the lookup, and the returned commit is fixed for the request. The
+existing deployment broker and its admission policy are not altered by this
+read-only component.
+
+Block 2 is separate: follow Remote Rust's product-owned provider registration
+contract so trusted installed packages can register metadata locally through
+a standard provider interface. Registration records installed state rather than
+granting remote execution authority; the local installer identity, package
+provenance, transport permission and independent receipt remain distinct.
+
 ## Deployment authorization (integration #534)
 
 An enabled, independently attested node and an installed provider declaration
