@@ -210,3 +210,38 @@ def open_declaration_fixture(path, *, read_only):
         yield db
     finally:
         db.close()
+
+
+def compare_installed_declarations(declarations, installed):
+    """Read-only coverage comparison; never grant routes or verify invocation."""
+    declared = {}
+    for row in declarations:
+        key = row["source_id"]
+        if key in declared:
+            raise ValueError("ambiguous declaration catalog")
+        declared[key] = row
+    protected = {}
+    for row in installed:
+        key = row["source_id"]
+        if key in protected or row["registered"] is not True or type(row["enabled"]) is not bool:
+            raise ValueError("ambiguous installed registration")
+        protected[key] = row
+    result = []
+    for source in sorted(declared.keys() | protected.keys()):
+        local, active = declared.get(source), protected.get(source)
+        if local is None:
+            status = "installed_only"
+        elif active is None:
+            status = "declaration_only"
+        elif not active["enabled"]:
+            status = "installed_disabled"
+        elif local["revision"] != active["revision"]:
+            status = "revision_mismatch"
+        else:
+            status = "same_declared_revision"
+        result.append({"source_id": source, "status": status,
+                       "declaration_revision": local["revision"] if local else None,
+                       "installed_revision": active["revision"] if active else None})
+    return {"providers": result, "same_revision_count": sum(
+                item["status"] == "same_declared_revision" for item in result),
+            "runtime_catalog_verification": "not_checked", "authority_changed": False}
