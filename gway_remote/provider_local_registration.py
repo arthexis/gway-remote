@@ -218,7 +218,13 @@ def unregister_local(source_id, revision, *, no_mutate=False):
     if os.name != "posix" or not hasattr(os, "geteuid") or os.geteuid() != 0:
         raise ValueError("local administrative withdrawal required")
     directory = Path(INSTALL_DIR)
-    _trusted_directory(directory)
+    try:
+        _trusted_directory(directory)
+    except FileNotFoundError:
+        # Fresh installation: no registry directory means no registration.
+        # A symlink or untrusted existing directory still fails closed.
+        return {"source_id": source_id, "revision": revision, "registered": False,
+                "changed": False, "status": "unregistered"}
     path = directory / "ocpp.json"
     try:
         before = path.lstat()
