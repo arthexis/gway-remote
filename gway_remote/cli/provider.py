@@ -23,6 +23,7 @@ def register(subparsers, names):
     listing = actions.add_parser("list", help="List existing protected registrations")
     add_flags(listing)
     add_declaration_db(listing)
+    listing.add_argument("--compare-installed", action="store_true", help="Compare declaration coverage to existing protected registry; no invocation")
     withdrawal = actions.add_parser("unregister", help="Withdraw the exact local read-only CSMS registration")
     withdrawal.add_argument("source_id", nargs="?")
     withdrawal.add_argument("--source-id", dest="source_flag")
@@ -61,13 +62,24 @@ def dispatch(args, parser):
                 from ..provider_declaration_store import list_declarations, open_declaration_fixture
                 with open_declaration_fixture(args.declaration_db, read_only=True) as db:
                     rows = list_declarations(db)
+                result = {"declarations": rows, "runtime_catalog": False}
+                if args.compare_installed:
+                    from ..provider_declaration_store import compare_installed_declarations
+                    from ..provider_local_registration import list_registered
+                    installed = list_registered()
+                    result["coverage"] = compare_installed_declarations(rows, installed["providers"])
                 if args.json:
-                    print(json.dumps({"declarations": rows, "runtime_catalog": False}, sort_keys=True))
+                    print(json.dumps(result, sort_keys=True))
                 else:
                     print(f"{len(rows)} declared providers (not runtime registrations).")
                     for row in rows:
                         print(f"{row['source_id']} {row['revision']} {len(row['tools'])} tools")
+                    if args.compare_installed:
+                        for item in result["coverage"]["providers"]:
+                            print(f"{item['source_id']}: {item['status']}")
                 return True
+            if getattr(args, "compare_installed", False):
+                raise ValueError("coverage comparison requires declaration database")
             from ..provider_local_registration import list_registered
             result = list_registered()
             if args.json:
