@@ -100,6 +100,28 @@ class GatewayNodeInventoryTests(unittest.TestCase):
                 self.assertTrue(all(x["annotations"]["readOnlyHint"] for x in tools))
                 self.assertNotIn("agent_submit", {x["name"] for x in tools})
 
+    def test_native_inventory_survives_invalid_federated_catalog(self):
+        from gway_remote.mcp_federated_catalog import FederationError
+
+        class InvalidFederation:
+            def discover(self, builtins=()):
+                raise FederationError("invalid_node_catalog")
+
+        self.gateway.federation = InvalidFederation()
+        status, listed = self.rpc("tools/list")
+        self.assertEqual(status, 200)
+        self.assertEqual(listed["result"]["_meta"]["gway_remote"],
+                         {"partial": True, "federation_status": "invalid_catalog"})
+        names = {tool["name"] for tool in listed["result"]["tools"]}
+        self.assertIn("node_capabilities", names)
+        self.assertIn("node_list", names)
+        self.assertNotIn("github_workflow_runs", names)
+        status, result = self.rpc("tools/call", {"name": "node_capabilities",
+                                 "arguments": {"node": "gway-001"}})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.rpc("tools/call", {"name": "node_capabilities",
+                             "arguments": {"node": "gway-001"}}, token=False)[0], 401)
+
     def test_authenticated_catalog_inspect_matches_tools_list(self):
         class Federation:
             def discover(self, builtins=()):

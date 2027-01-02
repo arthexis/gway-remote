@@ -1,4 +1,5 @@
 """Gateway tool declarations and read-only projections of live federation routes."""
+import logging
 import re
 
 from . import mcp_catalog_diagnostics as catalog_diagnostics
@@ -6,9 +7,14 @@ from . import snapshot_doctor
 from .activity_feed_mcp import FEED_NAMES, FEED_TOOLS
 from .artifact_mcp import ARTIFACT_NAMES, ARTIFACT_TOOLS, INTERNAL_SOURCE
 from .mcp_node_inspect import MAX_NODES, SECTIONS
+from .mcp_federated_catalog import FederationError
+from .mcp_catalog import ToolCatalogError
+from .mcp_node_routing import ToolContractConflict
 from .mcp_tool_scope import required_scope
 from .node_metadata_mcp import METADATA_TOOL
 from .node_file_upload import TOOL as UPLOAD_TOOL
+
+_LOG = logging.getLogger(__name__)
 
 ALLOWED_TOOLS = frozenset({"mcp_source_status", "watchtower_status",
     "node_list", "node_capabilities", "node_file_download", "node_file_upload", "node_exec_preview",
@@ -246,14 +252,28 @@ def effective_catalog(upstream_tools, *, federation=None, execution=None, activi
     if len(names) != len(set(names)):
         raise ValueError("duplicate backend tools")
     private_tools = [tool for tool in upstream_tools if tool["name"] in ALLOWED_TOOLS]
+    degraded = False
     if federation is not None:
-        selected, routes = _discover_catalog(
-            federation, builtins=private_tools + list(NODE_TOOLS) + list(EXEC_TOOLS) + list(FEED_TOOLS))
-        # These local declarations are appended in their original order below.
-        routes = {name: route for name, route in routes.items()
-                  if route[1] != INTERNAL_SOURCE and not (artifact_api is not None and route[1] == 'desktop' and route[2] == 'capture')}
-        tools = [tool for tool in selected if tool["name"] not in local_names
-                 and (tool["name"] in routes or tool in private_tools)]
+        try:
+            selected, routes = _discover_catalog(
+                federation, builtins=private_tools + list(NODE_TOOLS) + list(EXEC_TOOLS) + list(FEED_TOOLS))
+        except ToolContractConflict:
+            # Catalog discovery normally withholds individual conflicts. A
+            # strict discovery conflict retains the existing diagnostic path.
+            raise
+        except (FederationError, ToolCatalogError, ValueError, TypeError, KeyError):
+            # Invalid federated declarations grant no routes. The validated
+            # native catalog does not depend on any self-registered provider.
+            # Do not reuse stale tools, change OAuth scopes or relax dispatch.
+            degraded = True
+            _LOG.warning("gway_mcp_catalog_degraded stage=federation_validation native_only=true")
+            tools, routes = private_tools, {}
+        else:
+            # These local declarations are appended in their original order below.
+            routes = {name: route for name, route in routes.items()
+                      if route[1] != INTERNAL_SOURCE and not (artifact_api is not None and route[1] == 'desktop' and route[2] == 'capture')}
+            tools = [tool for tool in selected if tool["name"] not in local_names
+                     and (tool["name"] in routes or tool in private_tools)]
     else:
         tools, routes = private_tools, {}
     tools = tools + list(NODE_TOOLS) + (list(EXEC_TOOLS) if execution is not None else [])
@@ -262,6 +282,9 @@ def effective_catalog(upstream_tools, *, federation=None, execution=None, activi
     if artifact_api is not None:
         tools += list(ARTIFACT_TOOLS)
     projection = _project_catalog(tools, routes)
+    if degraded:
+        projection["partial"] = True
+        projection["federation_status"] = "invalid_catalog"
     scoped = [scoped_tool(tool, EXEC_SECURITY if row["required_scope"] == "gway:execute"
                           else READ_SECURITY)
               for tool, row in zip(tools, projection["tools"])]

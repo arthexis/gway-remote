@@ -507,13 +507,16 @@ class Handler(BaseHTTPRequestHandler):
             if type(params) is not dict or set(params) - allowed:
                 return self.reject(400)
             try:
-                tools, _ = effective_catalog(
+                tools, projection = effective_catalog(
                     [], federation=self.server.federation,
                     execution=self.server.execution, activity_feed=getattr(self.server, 'activity_feed', None),
                     artifact_api=getattr(self.server, 'artifact_api', None))
             except (OSError, ValueError, RuntimeError, PermissionError, TypeError, KeyError):
                 return self.reject(502, failure_code="federation_unavailable")
             result = {"tools": tools}
+            if projection.get("partial"):
+                result["_meta"] = {"gway_remote": {"partial": True,
+                                                  "federation_status": projection["federation_status"]}}
         else:
             return self.reject(502)
         if version == "2026-07-28":
@@ -1306,10 +1309,15 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, TypeError, KeyError) as exc:
                 return self.reject_catalog("backend_decode", exc)
             try:
-                result["tools"], _ = effective_catalog(
+                result["tools"], projection = effective_catalog(
                     backend_tools, federation=self.server.federation,
                     execution=self.server.execution, activity_feed=getattr(self.server, "activity_feed", None),
                     artifact_api=getattr(self.server, "artifact_api", None))
+                if projection.get("partial"):
+                    meta = result.setdefault("_meta", {})
+                    if type(meta) is not dict:
+                        raise ValueError("invalid backend catalog metadata")
+                    meta["gway_remote"] = {"partial": True, "federation_status": projection["federation_status"]}
                 body = json.dumps(upstream_payload, separators=(",", ":")).encode()
             except (ValueError, TypeError, KeyError, UnicodeError, OSError, RuntimeError, TimeoutError) as exc:
                 return self.reject_catalog("catalog_compose", exc)
