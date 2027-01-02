@@ -70,6 +70,39 @@ def _catalog(registration, requested_tool=None):
 _EARLY_START = {"odoo": 0, "ocpp": 1, "webos": 2, "liturgia": 3}
 
 
+def _project_declared_catalog(providers, path):
+    """Restrict existing discovery with an opt-in, local SQLite snapshot.
+
+    The database supplies no executable, arguments, principal, scope upgrade,
+    or new route. Undeclared installed providers remain visible during migration.
+    A withdrawn or mismatching declaration cannot advertise a tool. A failed
+    snapshot suppresses only the federated list, not native node operations.
+    """
+    import sqlite3
+    from .provider_declaration_store import list_declarations, open_declaration_fixture
+
+    try:
+        with open_declaration_fixture(path, read_only=True) as db:
+            db.execute("BEGIN")
+            known = {row[0] for row in db.execute("SELECT source_id FROM providers")}
+            current = {row["source_id"]: row for row in list_declarations(db)}
+    except (OSError, ValueError, sqlite3.Error):
+        for entry in providers:
+            entry["tools"] = []
+        return
+    for entry in providers:
+        source = entry["provider"]
+        if source not in known:
+            continue
+        declared = current.get(source)
+        if declared is None or declared["revision"] != entry["revision"]:
+            entry["tools"] = []
+            continue
+        allowed = {row["tool_name"]: row["declared_scope"] for row in declared["tools"]}
+        entry["tools"] = [tool for tool in entry["tools"]
+                          if allowed.get(tool["name"]) == required_scope(tool)]
+
+
 def provider_list(registrations, *, node_id, selection=None, requested_tool=None):
     """Discover all locally registered providers, isolating individual failures."""
     if type(node_id) is not str or not node_id:
@@ -119,6 +152,10 @@ def provider_list(registrations, *, node_id, selection=None, requested_tool=None
         with ThreadPoolExecutor(max_workers=min(3, len(enabled))) as pool:
             pending = {i: pool.submit(discover, enabled[i]) for i in order}
             providers = [pending[i].result() for i in range(len(enabled))]
+    # Opt-in on the local service only; no RPC argument can select a database.
+    declaration_db = os.environ.get("GWAY_PROVIDER_DECLARATION_DB")
+    if declaration_db:
+        _project_declared_catalog(providers, declaration_db)
     # Keep the outer wire envelope unchanged for older gateways.
     batch_ms = int((time.monotonic() - batch_started) * 1000)
     for entry in providers:
