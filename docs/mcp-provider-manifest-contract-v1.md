@@ -102,3 +102,23 @@ or alter product policy. An absent registration (including an absent registry di
 a different revision, execute or legacy deployment declaration is not
 removed. The product installer must serialize withdrawal with its existing
 activation lock and perform withdrawal before removing the runtime.
+
+## Product-neutral reconciliation of installed providers
+
+An already administrator-published source can use the same register CLI to
+reconcile an exact existing binding, including declarations of execute tools.
+The shared reconciliation engine does not name products or invoke the
+executable, grant scope, create an unapproved registration, or replace a
+different revision. It accepts the current read/execute declarations as
+metadata only and returns `already_registered`, `changed: false`,
+`authority_changed: false` and `runtime_catalog_verification: not_checked`.
+It does not use annotations as authorization or change the existing
+authenticated transport. A missing/conflicting binding requires the owning
+product's established privileged publication lifecycle.
+
+The earlier scoped CSMS read-only publication adapter remains a temporary
+compatibility path until its consumer migration is complete; it is not part
+of the product-neutral reconciliation engine. Other product installers retain
+their approved publication and withdrawal until their specific lifecycle and
+parity are reviewed. Never interpret a caller-supplied executable declaration
+as new authority.
