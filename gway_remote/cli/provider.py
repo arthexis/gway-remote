@@ -30,6 +30,7 @@ def register(subparsers, names):
     withdrawal.add_argument("--revision", dest="revision_flag")
     add_flags(withdrawal)
     add_declaration_db(withdrawal)
+    withdrawal.add_argument("--if-event", type=int, help="Optional current declaration event for isolated automated cleanup")
 
 
 
@@ -63,9 +64,9 @@ def dispatch(args, parser):
                 if args.json:
                     print(json.dumps({"declarations": rows, "runtime_catalog": False}, sort_keys=True))
                 else:
-                    print(f"{len(rows)} declared tools (not runtime registrations).")
+                    print(f"{len(rows)} declared providers (not runtime registrations).")
                     for row in rows:
-                        print(f"{row['source_id']} {row['revision']} {row['tool_name']} {row['declared_scope']}")
+                        print(f"{row['source_id']} {row['revision']} {len(row['tools'])} tools")
                 return True
             from ..provider_local_registration import list_registered
             result = list_registered()
@@ -83,10 +84,12 @@ def dispatch(args, parser):
                     raise ValueError("one declaration source required")
                 from ..provider_declaration_store import open_declaration_fixture, unregister_declaration
                 with open_declaration_fixture(args.declaration_db, read_only=False) as db:
-                    result = unregister_declaration(db, args.source_id or args.source_flag)
+                    result = unregister_declaration(db, args.source_id or args.source_flag, expected_event=args.if_event)
                 print(json.dumps(result, sort_keys=True) if args.json else
-                      f"Declaration {result['source_id']}: changed={result['declaration_changed']}; no runtime change.")
+                      f"Declaration {result['source_id']}: {result['status']}; changed={result['declaration_changed']}; no runtime change.")
                 return True
+            if getattr(args, "if_event", None) is not None:
+                raise ValueError("event precondition requires declaration database")
             from ..provider_local_registration import unregister_local
             if ((args.source_id is None) == (args.source_flag is None)
                     or (args.revision is None) == (args.revision_flag is None)):
