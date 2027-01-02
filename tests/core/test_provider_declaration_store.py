@@ -71,3 +71,52 @@ class DeclarationStoreTests(unittest.TestCase):
     def test_initialize_rejects_existing_database(self):
         with self.assertRaises(ValueError):
             initialize_fixture(self.db)
+
+
+    def test_cli_uses_explicit_catalog_for_three_operations_without_runtime_changes(self):
+        import argparse
+        import contextlib
+        import io
+        import json
+        from unittest.mock import patch
+        from gway_remote.cli import provider
+
+        raw_path = self.path.with_name("manifest.json")
+        raw_path.write_bytes(manifest())
+        parser = argparse.ArgumentParser()
+        provider.register(parser.add_subparsers(dest="command"), [])
+
+        def run(*arguments):
+            output = io.StringIO()
+            args = parser.parse_args(["provider", *arguments, "--declaration-db", str(self.path), "-j"])
+            with contextlib.redirect_stdout(output):
+                self.assertTrue(provider.dispatch(args, parser))
+            return json.loads(output.getvalue())
+
+        # The default installed registry is not read or changed by fixture operations.
+        with patch("gway_remote.provider_local_registration.register_local", side_effect=AssertionError("runtime registration")), \
+             patch("gway_remote.provider_local_registration.unregister_local", side_effect=AssertionError("runtime withdrawal")), \
+             patch("gway_remote.provider_local_registration.list_registered", side_effect=AssertionError("runtime listing")):
+            result = run("register", str(raw_path))
+            self.assertTrue(result["declaration_changed"])
+            self.assertFalse(result["runtime_registered"])
+            self.assertFalse(run("register", str(raw_path))["declaration_changed"])
+            before = self.path.read_bytes()
+            listed = run("list")
+            self.assertFalse(listed["runtime_catalog"])
+            self.assertEqual(listed["declarations"][0]["tool_name"], "status")
+            self.assertEqual(before, self.path.read_bytes())
+            self.assertTrue(run("unregister", "fixture")["declaration_changed"])
+            self.assertEqual(run("list")["declarations"], [])
+            self.assertFalse(run("unregister", "fixture")["declaration_changed"])
+
+    def test_cli_catalog_rejects_unknown_schema(self):
+        from gway_remote.provider_declaration_store import open_declaration_fixture
+        wrong = self.path.with_name("unrelated.sqlite")
+        with sqlite3.connect(wrong) as db:
+            db.execute("CREATE TABLE unrelated (value TEXT)")
+        before = wrong.read_bytes()
+        with self.assertRaises(ValueError):
+            with open_declaration_fixture(wrong, read_only=False):
+                self.fail("unknown schema accepted")
+        self.assertEqual(before, wrong.read_bytes())
