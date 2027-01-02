@@ -74,3 +74,21 @@ gway-remote provider verify-installed provider.json -j -M
 Missing, mismatching or changed bindings fail without changing discovery,
 transport, scope or installation state. This closes the artifact verification
 step; registration publication remains a separately reviewed migration.
+
+## Local registration: first read-only CSMS adapter
+
+`provider register` is a node-local administrative operation; no new MCP
+operation is exposed. The initial adapter accepts only the existing CSMS
+read-only tool declaration, matches the fixed installed active service and
+data directory, and requires its existing administrator-owned enabled,
+read-only policy. It verifies the installed artifact digest and publishes
+the same protected legacy `ocpp.json` contract atomically when absent.
+An identical registration is unchanged; different registrations (including
+deployment/execute declarations) are refused, not replaced. The product's
+existing activation/withdrawal and recovery controls remain required.
+No executable is launched by registration.
+
+`-M` verifies eligibility without publication. The report is local evidence,
+not runtime catalog attestation. This first adapter does not admit arbitrary
+executables or sources. Other product adapters and the removal of legacy
+discovery must follow reviewed parity and recovery validation.
