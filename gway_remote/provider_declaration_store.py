@@ -7,6 +7,9 @@ arguments, authorization or runtime-discovery integration.
 from contextlib import contextmanager
 import json
 import time
+from pathlib import Path
+import sqlite3
+import stat
 
 from .provider_manifest import SOURCE, parse_manifest
 
@@ -155,3 +158,34 @@ def list_declarations(db):
     return tuple({"source_id": row[0], "revision": row[1], "tool_name": row[2],
                   "declared_scope": row[3], "runtime_registered": False}
                  for row in rows)
+
+
+@contextmanager
+def open_declaration_fixture(path, *, read_only):
+    """Open a pre-created standalone metadata fixture, never the runtime registry."""
+    candidate = Path(path).absolute()
+    if candidate.resolve(strict=True) != candidate:
+        raise ValueError("unsafe declaration database")
+    info = candidate.stat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022
+            or any(Path(str(candidate) + suffix).exists() for suffix in ("-wal", "-shm", "-journal"))):
+        raise ValueError("unsafe declaration database")
+    uri = candidate.as_uri() + ("?mode=ro" if read_only else "?mode=rw")
+    db = sqlite3.connect(uri, uri=True)
+    try:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA foreign_keys=ON")
+        if read_only:
+            db.execute("PRAGMA query_only=ON")
+        expected = sqlite3.connect(":memory:")
+        try:
+            initialize_fixture(expected)
+            schema_query = """SELECT type,name,sql FROM sqlite_master
+                              WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name"""
+            if db.execute(schema_query).fetchall() != expected.execute(schema_query).fetchall():
+                raise ValueError("not an isolated declaration catalog")
+        finally:
+            expected.close()
+        yield db
+    finally:
+        db.close()
