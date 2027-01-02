@@ -65,3 +65,57 @@ independent of app-specific Ansible or database mechanics.
 P2's shared linter prerequisite is Ansibler #51: the pinned builtin debug
 action accepts structured messages; the correction preserves the other
 strict argument checks. P2 changes have no field installation yet.
+
+## 2027-01-01 — provider registration as part of Ansibler adoption (#1403)
+
+The target is one product-owned installation lifecycle: native or bundled
+Ansible controller, verified release, compatible provider declaration and
+local registration (where the product actually exports MCP), independent
+health/receipt and recovery. Reuse the existing Remote Rust-owned
+`gway.remote.provider_register` collection and versioned effect descriptor
+in the consumer's Ansibler bundle once the local registration contract and
+artifact custody are qualified. Do not create another provider approval list,
+override the current provider authorization boundaries, or assume a
+registration proves installation. Products without a provider use the ordinary
+installed-release receipt. No remote installation or registration is triggered
+by collecting this inventory.
+
+001 read-only discovery on 1 January reported 12 available providers and
+166 node tools. Five had a deployment declaration and seven did not.
+The current published catalog does not expose the two desktop sources; keep
+their discovery and publication states distinct. A provider may share a
+repository with another source. The owning installer and exact release must
+be confirmed before changing each product.
+
+| Wave | Source(s) | Installer migration / provider registration objective |
+| --- | --- | --- |
+| P1 | lcd_sound | Native controller already deployed. Prepare exact tool descriptor; use common provider module only after local registration qualification. |
+| P2 | repo | #51 controller adaptation in review; prepare descriptor preserving existing GitHub authority and schemas. |
+| P2 | agentops | #278 static validation and controller evidence already in review. Complete owner-side packaging and preserve the existing privilege boundary. |
+| P2 | aeon_score | Review product installer and convert mechanical phases to Ansibler as needed; preserve media runtime and credentials. |
+| P3 | android, browser, desktop, desktop_artifact | Confirm the owning installer for each source; Remote currently owns multiple publication playbooks. Keep existing publication/visibility and device constraints, and migrate service-specific lifecycle individually. |
+| P3 | liturgia, webos | Confirm owning product manifest and autonomous installer; preserve existing read or execute annotations and device behavior. |
+| P3 | ocpp | Keep the existing application-specific safety/recovery contract and review the provider separately from active charging services. |
+| P3 | odoo | Migrate the 001 provider packaging, not Odoo production or its database. No maintenance or credential changes as part of this work. |
+
+For each product:
+
+1. Confirm native controller compatibility and use an autonomous product
+   bundle (including needed collection and effects descriptor); no installed
+   Ansibler prerequisite.
+2. Export the exact existing code-owned tool descriptor offline. Preserve
+   scope classification and schema semantics, including numeric bounds,
+   defaults and uniqueness; resolve incompatibilities with the common
+   provider manifest schema rather than silently weakening constraints.
+3. Qualify the stable installed artifact and local registration behavior in
+   a disposable environment. Repeated same-revision apply is idempotent;
+   a failed/mismatched registration or interrupted migration retains the
+   known-good provider and independent receipt. Compare tool names and
+   scopes before and after.
+4. Merge after CI; field rollout only on the explicitly authorized node and
+   product. Keep the previous supported path until the replacement is
+   qualified.
+
+Simulator #32 remains pending its first supported deployment route; do not
+invent an MCP provider registration merely to make a non-provider product
+installable. Other P1/P2 product migration work continues independently.
