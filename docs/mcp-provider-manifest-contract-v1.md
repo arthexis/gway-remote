@@ -47,3 +47,9 @@ uniqueItems, default annotations, the reviewed repository/digest patterns
 and the UUID format. Other patterns/formats are rejected. Defaults are
 preserved, not inserted. This operation does not check invocation values,
 register providers or alter runtime authorization.
+
+For the existing bounded workflow-input metadata, a homogeneous object
+with `additionalProperties: {"type":"string"}` and no named properties
+or required keys is structurally recognized. The offline checker does not
+authorize or invoke the operation. Other schema-valued maps remain excluded.
+Existing handler authorization, reviewed branch and input checks are unchanged.

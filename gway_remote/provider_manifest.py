@@ -117,7 +117,12 @@ def _schema(value, depth=0):
         _require(type(required) is list and len(required) <= 128
                  and all(type(x) is str for x in required))
         _require(len(set(required)) == len(required) and set(required) <= set(props))
-        _require(type(value.get("additionalProperties", True)) is bool)
+        extra = value.get("additionalProperties", True)
+        # Existing workflow input metadata: a homogeneous string map only.
+        # Do not permit arbitrary nested schemas or reinterpret it as true.
+        _require(type(extra) is bool or (
+            extra == {"type": "string"} and not props and not required
+        ))
     if kind == "array" and "items" in value:
         _schema(value["items"], depth + 1)
     suffix = {"array": "Items", "string": "Length"}.get(kind)

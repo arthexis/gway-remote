@@ -108,6 +108,23 @@ class PreflightTests(unittest.TestCase):
             with self.subTest(constraint=constraint), self.assertRaises(ValueError):
                 validate(json.dumps(row).encode())
 
+    def test_reviewed_string_map_declaration_only(self):
+        row = copy.deepcopy(MANIFEST)
+        props = row["tools"][0]["inputSchema"]["properties"]
+        props["inputs"] = {"type": "object", "additionalProperties": {"type": "string"}}
+        result = validate(json.dumps(row).encode())
+        self.assertFalse(result["registered"])
+        self.assertEqual(result["artifact_verification"], "not_checked")
+        for rule in [
+            {"type": "object", "additionalProperties": {"type": "object"}},
+            {"type": "object", "additionalProperties": {"type": "string", "pattern": "."}},
+            {"type": "object", "properties": {"x": {"type": "string"}},
+             "additionalProperties": {"type": "string"}},
+        ]:
+            props["inputs"] = rule
+            with self.subTest(rule=rule), self.assertRaises(ValueError):
+                validate(json.dumps(row).encode())
+
     def test_duplicate_json_nonfinite_and_oversize_refused(self):
         for raw in (b'{"source_id":"ok","source_id":"other"}', b'{"x":NaN}', b"x" * (LIMIT + 1)):
             with self.subTest(size=len(raw)), self.assertRaises(ValueError):
