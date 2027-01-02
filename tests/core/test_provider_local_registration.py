@@ -210,3 +210,26 @@ class RegistrationTests(unittest.TestCase):
             self.assertTrue(provider.dispatch(args, parser))
         self.assertEqual(json.loads(output.getvalue())["status"], "withdrawal_planned")
         self.assertTrue((self.registry / "ocpp.json").exists())
+
+
+class EmptyRegistryWithdrawalTests(unittest.TestCase):
+    def test_first_install_missing_registry_is_unchanged(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = Path(directory) / "not-created"
+            with patch.object(registration, "INSTALL_DIR", str(registry)), \
+                 patch.object(registration.os, "geteuid", return_value=0):
+                for no_mutate in (True, False):
+                    result = registration.unregister_local("ocpp", "a" * 40, no_mutate=no_mutate)
+                    self.assertFalse(result["registered"])
+                    self.assertFalse(result["changed"])
+                    self.assertFalse(registry.exists())
+
+    def test_existing_symlink_is_not_an_absent_registry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = Path(directory) / "not-trusted"
+            registry.symlink_to(Path(directory) / "missing")
+            with patch.object(registration, "INSTALL_DIR", str(registry)), \
+                 patch.object(registration.os, "geteuid", return_value=0):
+                with self.assertRaises(ValueError):
+                    registration.unregister_local("ocpp", "a" * 40)
+            self.assertTrue(registry.is_symlink())
