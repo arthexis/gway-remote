@@ -1,0 +1,157 @@
+"""SQLite-backed *declaration* catalog for isolated lifecycle exercises.
+
+This module persists inert metadata through a caller-supplied SQLite
+connection. It has no production path, execution handles, transport
+arguments, authorization or runtime-discovery integration.
+"""
+from contextlib import contextmanager
+import json
+import time
+
+from .provider_manifest import SOURCE, parse_manifest
+
+
+SCHEMA = """
+CREATE TABLE providers (
+    provider_id INTEGER PRIMARY KEY,
+    source_id TEXT NOT NULL UNIQUE,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE provider_revisions (
+    provider_id INTEGER NOT NULL REFERENCES providers(provider_id),
+    revision_id TEXT NOT NULL,
+    manifest_digest TEXT NOT NULL,
+    manifest_version INTEGER NOT NULL,
+    observed_at INTEGER NOT NULL,
+    PRIMARY KEY (provider_id, revision_id)
+);
+CREATE TABLE provider_tools (
+    provider_id INTEGER NOT NULL,
+    revision_id TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    input_schema TEXT NOT NULL,
+    output_schema TEXT,
+    declared_scope TEXT NOT NULL CHECK (declared_scope IN ('read', 'execute')),
+    annotations TEXT NOT NULL,
+    PRIMARY KEY (provider_id, revision_id, tool_name),
+    FOREIGN KEY (provider_id, revision_id)
+        REFERENCES provider_revisions(provider_id, revision_id)
+);
+CREATE TABLE provider_events (
+    provider_id INTEGER NOT NULL REFERENCES providers(provider_id),
+    event_sequence INTEGER NOT NULL,
+    revision_id TEXT,
+    action TEXT NOT NULL CHECK (action IN ('alta', 'baja')),
+    manifest_digest TEXT,
+    observed_at INTEGER NOT NULL,
+    PRIMARY KEY (provider_id, event_sequence),
+    FOREIGN KEY (provider_id, revision_id)
+        REFERENCES provider_revisions(provider_id, revision_id),
+    CHECK ((action='alta' AND revision_id IS NOT NULL AND manifest_digest IS NOT NULL)
+        OR (action='baja' AND revision_id IS NULL AND manifest_digest IS NULL))
+);
+CREATE VIEW current_providers AS
+    SELECT p.provider_id, p.source_id, e.revision_id, e.manifest_digest
+      FROM providers p JOIN provider_events e USING (provider_id)
+     WHERE e.action='alta' AND e.event_sequence=(
+         SELECT MAX(event_sequence) FROM provider_events WHERE provider_id=p.provider_id
+     );
+CREATE VIEW current_provider_tools AS
+    SELECT c.source_id, t.revision_id, t.tool_name, t.description,
+           t.input_schema, t.output_schema, t.declared_scope, t.annotations
+      FROM current_providers c JOIN provider_tools t
+        ON c.provider_id=t.provider_id AND c.revision_id=t.revision_id;
+"""
+
+
+def initialize_fixture(db):
+    """Create a fresh, isolated catalog; never upgrade an existing runtime DB."""
+    if db.in_transaction or db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1"
+    ).fetchone():
+        raise ValueError("fresh fixture database required")
+    db.execute("PRAGMA foreign_keys=ON")
+    db.executescript("BEGIN;\n" + SCHEMA + "\nCOMMIT;")
+
+
+@contextmanager
+def _transaction(db):
+    if db.in_transaction or db.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
+        raise ValueError("independent catalog transaction required")
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+
+
+def _event(db, provider_id, revision, action, digest):
+    db.execute(
+        """INSERT INTO provider_events
+           SELECT ?, COALESCE(MAX(event_sequence), 0)+1, ?, ?, ?, ?
+             FROM provider_events WHERE provider_id=?""",
+        (provider_id, revision, action, digest, int(time.time()), provider_id),
+    )
+
+
+def register_declaration(db, raw):
+    """Upsert a revision's inert metadata and record its declaration event."""
+    row, summary = parse_manifest(raw)
+    if "revision" not in row:
+        raise ValueError("revision required")
+    source, revision, digest = row["source_id"], row["revision"], summary["manifest_sha256"]
+    with _transaction(db):
+        db.execute("INSERT INTO providers(source_id,created_at) VALUES (?,?) ON CONFLICT DO NOTHING", (source, int(time.time())))
+        provider_id = db.execute("SELECT provider_id FROM providers WHERE source_id=?", (source,)).fetchone()[0]
+        current = db.execute(
+            "SELECT revision_id,manifest_digest FROM current_providers WHERE provider_id=?", (provider_id,)
+        ).fetchone()
+        updated = db.execute(
+            """INSERT INTO provider_revisions VALUES (?,?,?,?,?)
+               ON CONFLICT(provider_id,revision_id) DO UPDATE SET
+               manifest_digest=excluded.manifest_digest, manifest_version=excluded.manifest_version, observed_at=excluded.observed_at
+               WHERE manifest_digest<>excluded.manifest_digest""",
+            (provider_id, revision, digest, row["schema_version"], int(time.time())),
+        ).rowcount
+        if updated:
+            db.execute("DELETE FROM provider_tools WHERE provider_id=? AND revision_id=?", (provider_id, revision))
+            for tool in row["tools"]:
+                annotations = tool.get("annotations", {})
+                scope = "read" if annotations.get("readOnlyHint") and not annotations.get("destructiveHint") else "execute"
+                db.execute("INSERT INTO provider_tools VALUES (?,?,?,?,?,?,?,?)",
+                           (provider_id, revision, tool["name"], tool["description"],
+                            json.dumps(tool["inputSchema"], sort_keys=True),
+                            json.dumps(tool["outputSchema"], sort_keys=True) if "outputSchema" in tool else None,
+                            scope, json.dumps(annotations, sort_keys=True)))
+        if not updated and current is not None and tuple(current) == (revision, digest):
+            changed = False
+        else:
+            _event(db, provider_id, revision, "alta", digest)
+            changed = True
+    return {"source_id": source, "revision": revision, "declaration_changed": changed,
+            "runtime_registered": False, "authority_changed": False}
+
+
+def unregister_declaration(db, source_id):
+    """Withdraw current declaration while retaining all previous revisions."""
+    if not isinstance(source_id, str) or not SOURCE.fullmatch(source_id):
+        raise ValueError("invalid source")
+    with _transaction(db):
+        row = db.execute("SELECT provider_id FROM current_providers WHERE source_id=?", (source_id,)).fetchone()
+        if row is not None:
+            _event(db, row[0], None, "baja", None)
+    return {"source_id": source_id, "declaration_changed": row is not None,
+            "runtime_registered": False, "authority_changed": False}
+
+
+def list_declarations(db):
+    """Return a coherent read-only view of current inert declaration metadata."""
+    rows = db.execute(
+        "SELECT source_id,revision_id,tool_name,declared_scope FROM current_provider_tools ORDER BY source_id,tool_name"
+    ).fetchall()
+    return tuple({"source_id": row[0], "revision": row[1], "tool_name": row[2],
+                  "declared_scope": row[3], "runtime_registered": False}
+                 for row in rows)
